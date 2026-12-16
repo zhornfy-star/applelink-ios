@@ -71,6 +71,8 @@ jobs:
           fi
           make -C porting scrcpy tsnet-forwarder
           ls -la porting/libs/iphoneos/arm64
+          file porting/libs/iphoneos/arm64/libadb-full.a || true
+          nm -gU porting/libs/iphoneos/arm64/libadb-full.a | grep -i commandline || true
 
       - name: Build unsigned Release app bundle
         run: |
