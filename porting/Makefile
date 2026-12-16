@@ -22,7 +22,7 @@ ffmpeg: mkdir-output
 
 vncclient: mkdir-output
 	for target in iphoneos/arm64:OS64 iphonesimulator/arm64:SIMULATORARM64 iphonesimulator/x86_64:SIMULATOR64; do \
-		target=$$target output_dir=./libs bash scripts/make-vncclient.sh; \
+		target=$$target output_dir=./libs bash scripts/make-vncclient.sh || exit $$?; \
 	done
 
 openssl:
@@ -35,7 +35,7 @@ openssl:
 
 scrcpy: scrcpy-config mkdir-output
 	for target in iphoneos/arm64:OS64 iphonesimulator/arm64:SIMULATORARM64 iphonesimulator/x86_64:SIMULATOR64; do \
-		target=$$target output_dir=./libs bash scripts/make-scrcpy.sh; \
+		target=$$target output_dir=./libs bash scripts/make-scrcpy.sh || exit $$?; \
 	done
 	cp -v include/*.h ./libs/include
 

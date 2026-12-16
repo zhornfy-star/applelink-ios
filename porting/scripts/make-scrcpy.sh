@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Src root
 SOURCE_ROOT=$(cd $(dirname $0)/../.. && pwd);
@@ -25,4 +26,10 @@ cd "$cmake_root" || exit;
 cmake .. -G Xcode -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" -DPLATFORM="$PLATFORM" \
 	-DDEPLOYMENT_TARGET=$DEPLOYMENT_TARGET;
 cmake --build . --config Debug --target scrcpy --parallel 8;
-find . -name "*.a" -exec cp -av {} "$FULL_OUTPUT" \;
+# Only publish this build's product, never compiler probes or stale archives.
+archive=$(find . -type f -name libscrcpy.a -print)
+if [[ ! -s "$archive" ]]; then
+    echo "Expected one non-empty libscrcpy.a for $PLATFORM, found: $archive" >&2
+    exit 1
+fi
+cp -av "$archive" "$FULL_OUTPUT/libscrcpy.a"

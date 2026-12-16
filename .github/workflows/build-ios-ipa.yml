@@ -35,12 +35,18 @@ jobs:
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/protoc/bin/protoc" --version
 
+      - name: Identify native build inputs
+        id: native
+        run: |
+          key=$( { xcodebuild -version; git ls-tree HEAD external/adb-mobile external/OpenSSL-for-iPhone ios-cmake; } | shasum -a 256 | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       - name: Restore base porting static libraries cache
         id: cache-base-libs
         uses: actions/cache/restore@v4
         with:
           path: porting/libs
-          key: porting-base-libs-${{ runner.os }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', 'porting/scripts/make-vncclient.sh', '.gitmodules') }}
+          key: porting-base-v2-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build base porting static libraries
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
@@ -51,14 +57,14 @@ jobs:
             git -C external/adb-mobile/external/protobuf fetch --tags --force
           fi
           mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
-          make -C porting adb-mobile openssl vncclient libsdl ffmpeg
+          make -C porting adb-mobile openssl libsdl ffmpeg
 
       - name: Save base porting static libraries cache
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: porting/libs
-          key: porting-base-libs-${{ runner.os }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', 'porting/scripts/make-vncclient.sh', '.gitmodules') }}
+          key: porting-base-v2-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build scrcpy, vncclient and tsnet static libraries
         env:
@@ -67,12 +73,12 @@ jobs:
           sed -i '' 's/-DWITH_GNUTLS=OFF/-DWITH_GNUTLS=OFF -DWITH_GCRYPT=OFF -DWITH_JPEG=OFF -DWITH_LZO=OFF -DWITH_PNG=OFF -DWITH_SASL=OFF -DWITH_SYSTEMD=OFF -DWITH_FFMPEG=OFF/' porting/scripts/make-vncclient.sh
           make -C porting vncclient
           if [ ! -f porting/libtsnet/go.mod ]; then
-            (cd porting/libtsnet && go mod init me.wsen.scrcpy-tsnet && go mod tidy)
+            (cd porting/libtsnet && go mod init me.wsen.scrcpy-tsnet && go mod edit -require=tailscale.com@v1.84.1 && go mod tidy)
           fi
           make -C porting scrcpy tsnet-forwarder
-          ls -la porting/libs/iphoneos/arm64
-          file porting/libs/iphoneos/arm64/libadb-full.a || true
-          nm -gU porting/libs/iphoneos/arm64/libadb-full.a | grep -i commandline || true
+
+      - name: Verify iOS device archives and ADB symbols
+        run: bash porting/scripts/verify-ios-libs.sh porting/libs/iphoneos/arm64
 
       - name: Build unsigned Release app bundle
         run: |
