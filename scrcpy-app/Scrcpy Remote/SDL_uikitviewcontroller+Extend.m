@@ -39,6 +39,10 @@ static char menuViewKey;
 static char inputMaskViewKey;
 static char lockedOrientationMaskKey;
 static char orientationLockEnabledKey;
+static char appleLinkGesturesInstalledKey;
+static char appleLinkBottomHoldTimerKey;
+static char appleLinkBottomTriggeredSwitchKey;
+static char appleLinkGesturePillKey;
 
 #pragma mark - Method Swizzling for Orientation Control
 
@@ -268,6 +272,7 @@ static char orientationLockEnabledKey;
     // instead of bouncing to the iOS home screen. SDL's hint callback
     // updates its viewcontroller and calls the setNeedsUpdate methods.
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+    [self appleLinkInstallEdgeGesturesIfNeeded];
 
     // Initialize the ScrappyMenuView with appropriate size
     __weak typeof(self) weakSelf = self;
@@ -794,6 +799,170 @@ static char orientationLockEnabledKey;
         @"viewSize": [NSValue valueWithCGSize:viewSize]
     };
     [[NSNotificationCenter defaultCenter] postNotificationName:@"ScrcpyVNCDragNotification" object:nil userInfo:userInfo];
+}
+
+#pragma mark - AppleLink Full-Screen Edge Navigation Gestures
+
+- (BOOL)appleLinkEdgeGesturesAreActive {
+    id pref = [[NSUserDefaults standardUserDefaults] objectForKey:@"applelink_edge_gestures_enabled"];
+    if (pref != nil && ![pref boolValue]) {
+        return NO;
+    }
+    return SessionConnectionManager.shared.currentSession.deviceTypeIntValue == 1;
+}
+
+- (void)appleLinkInstallEdgeGesturesIfNeeded {
+    if ([objc_getAssociatedObject(self, &appleLinkGesturesInstalledKey) boolValue]) {
+        return;
+    }
+    objc_setAssociatedObject(self, &appleLinkGesturesInstalledKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UIScreenEdgePanGestureRecognizer *leftEdge = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(handleAppleLinkBackEdgeGesture:)];
+    leftEdge.edges = UIRectEdgeLeft;
+    leftEdge.cancelsTouchesInView = NO;
+    leftEdge.delaysTouchesBegan = NO;
+    leftEdge.delaysTouchesEnded = NO;
+    [self.view addGestureRecognizer:leftEdge];
+
+    UIScreenEdgePanGestureRecognizer *rightEdge = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(handleAppleLinkBackEdgeGesture:)];
+    rightEdge.edges = UIRectEdgeRight;
+    rightEdge.cancelsTouchesInView = NO;
+    rightEdge.delaysTouchesBegan = NO;
+    rightEdge.delaysTouchesEnded = NO;
+    [self.view addGestureRecognizer:rightEdge];
+
+    UIScreenEdgePanGestureRecognizer *bottomEdge = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(handleAppleLinkBottomEdgeGesture:)];
+    bottomEdge.edges = UIRectEdgeBottom;
+    bottomEdge.cancelsTouchesInView = NO;
+    bottomEdge.delaysTouchesBegan = NO;
+    bottomEdge.delaysTouchesEnded = NO;
+    [self.view addGestureRecognizer:bottomEdge];
+}
+
+- (void)appleLinkShowGestureFeedback:(NSString *)title {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [haptic impactOccurred];
+
+        UILabel *pill = objc_getAssociatedObject(self, &appleLinkGesturePillKey);
+        if (!pill) {
+            pill = [[UILabel alloc] init];
+            pill.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.68];
+            pill.textColor = [UIColor whiteColor];
+            pill.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            pill.textAlignment = NSTextAlignmentCenter;
+            pill.layer.cornerRadius = 15;
+            pill.layer.masksToBounds = YES;
+            pill.alpha = 0;
+            pill.userInteractionEnabled = NO;
+            [self.view addSubview:pill];
+            objc_setAssociatedObject(self, &appleLinkGesturePillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        pill.text = title;
+        CGSize textSize = [title sizeWithAttributes:@{NSFontAttributeName: pill.font}];
+        CGFloat width = MAX(72, textSize.width + 28);
+        CGFloat topInset = self.view.safeAreaInsets.top > 0 ? self.view.safeAreaInsets.top + 8 : 24;
+        pill.frame = CGRectMake((self.view.bounds.size.width - width) * 0.5, topInset, width, 30);
+        [self.view bringSubviewToFront:pill];
+
+        [UIView animateWithDuration:0.12 animations:^{
+            pill.alpha = 1.0;
+        } completion:^(BOOL finished) {
+            [UIView animateWithDuration:0.25 delay:0.35 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                pill.alpha = 0.0;
+            } completion:nil];
+        }];
+    });
+}
+
+- (void)handleAppleLinkBackEdgeGesture:(UIScreenEdgePanGestureRecognizer *)gesture {
+    if (![self appleLinkEdgeGesturesAreActive]) {
+        return;
+    }
+    if (gesture.state == UIGestureRecognizerStateEnded) {
+        CGPoint translation = [gesture translationInView:self.view];
+        CGPoint velocity = [gesture velocityInView:self.view];
+        if (fabs(translation.x) > 36.0 || fabs(velocity.x) > 300.0) {
+            [self appleLinkShowGestureFeedback:@"返回"];
+            [self didTapBackButton];
+        }
+    }
+}
+
+- (void)appleLinkInvalidateBottomHoldTimer {
+    NSTimer *timer = objc_getAssociatedObject(self, &appleLinkBottomHoldTimerKey);
+    if (timer) {
+        [timer invalidate];
+        objc_setAssociatedObject(self, &appleLinkBottomHoldTimerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+- (void)handleAppleLinkBottomEdgeGesture:(UIScreenEdgePanGestureRecognizer *)gesture {
+    if (![self appleLinkEdgeGesturesAreActive]) {
+        [self appleLinkInvalidateBottomHoldTimer];
+        return;
+    }
+
+    switch (gesture.state) {
+        case UIGestureRecognizerStateBegan: {
+            objc_setAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [self appleLinkInvalidateBottomHoldTimer];
+            __weak typeof(self) weakSelf = self;
+            __weak UIScreenEdgePanGestureRecognizer *weakGesture = gesture;
+            NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer * _Nonnull t) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                __strong UIScreenEdgePanGestureRecognizer *strongGesture = weakGesture;
+                if (!strongSelf || !strongGesture) return;
+                if (strongGesture.state == UIGestureRecognizerStateBegan || strongGesture.state == UIGestureRecognizerStateChanged) {
+                    CGPoint tr = [strongGesture translationInView:strongSelf.view];
+                    if (-tr.y > 24.0) {
+                        objc_setAssociatedObject(strongSelf, &appleLinkBottomTriggeredSwitchKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        [strongSelf appleLinkShowGestureFeedback:@"多任务"];
+                        [strongSelf didTapSwitchButton];
+                    }
+                }
+            }];
+            objc_setAssociatedObject(self, &appleLinkBottomHoldTimerKey, timer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            BOOL alreadyTriggered = [objc_getAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey) boolValue];
+            if (!alreadyTriggered) {
+                CGPoint tr = [gesture translationInView:self.view];
+                CGPoint vel = [gesture velocityInView:self.view];
+                if (-tr.y > 115.0 && fabs(vel.y) < 260.0) {
+                    [self appleLinkInvalidateBottomHoldTimer];
+                    objc_setAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [self appleLinkShowGestureFeedback:@"多任务"];
+                    [self didTapSwitchButton];
+                }
+            }
+            break;
+        }
+        case UIGestureRecognizerStateEnded: {
+            [self appleLinkInvalidateBottomHoldTimer];
+            BOOL alreadyTriggered = [objc_getAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey) boolValue];
+            objc_setAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!alreadyTriggered) {
+                CGPoint tr = [gesture translationInView:self.view];
+                CGPoint vel = [gesture velocityInView:self.view];
+                if (-tr.y > 36.0 || -vel.y > 300.0) {
+                    [self appleLinkShowGestureFeedback:@"桌面"];
+                    [self didTapHomeButton];
+                }
+            }
+            break;
+        }
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed: {
+            [self appleLinkInvalidateBottomHoldTimer];
+            objc_setAssociatedObject(self, &appleLinkBottomTriggeredSwitchKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 @end

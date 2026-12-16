@@ -17,6 +17,8 @@ struct AppleLinkConnectView: View {
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
     @AppStorage("applelink_max_fps") private var maxFPS = 120
+    @AppStorage("applelink_latency_mode") private var latencyModeRaw = AppleLinkDiscoveryManager.SynergyLatencyMode.ultraLow.rawValue
+    @AppStorage("applelink_enable_audio") private var enableAudio = true
 
     @State private var refreshRotation: Double = 0
     @State private var selectedUnifiedDevice: AppleLinkUnifiedDevice?
@@ -311,6 +313,7 @@ struct AppleLinkConnectView: View {
     }
 
     private func launchAndroidSynergy(_ device: DiscoveredAndroidDevice, packageName: String?, portOverride: Int?) {
+        let mode = AppleLinkDiscoveryManager.SynergyLatencyMode(rawValue: latencyModeRaw) ?? .ultraLow
         discovery.prepareAndBuildSynergySession(
             device: device,
             packageName: packageName,
@@ -318,6 +321,8 @@ struct AppleLinkConnectView: View {
             turnScreenOff: turnScreenOff,
             enableClipboardSync: enableClipboardSync,
             maxFPS: maxFPS,
+            latencyMode: mode,
+            enableAudio: enableAudio,
             portOverride: portOverride
         ) { result in
             switch result {
@@ -340,6 +345,8 @@ struct AppleLinkTransferView: View {
     @State private var isTextComposerPresented = false
     @State private var isAddIpPresented = false
     @State private var isHistoryPresented = false
+    @State private var isClipboardSheetPresented = false
+    @State private var clipboardInitialPeerId: String?
     @State private var manualIpInput = ""
     @State private var textDraft = ""
     @State private var peerForDirectSend: LocalSendPeerItem?
@@ -397,6 +404,9 @@ struct AppleLinkTransferView: View {
         }
         .sheet(isPresented: $isHistoryPresented) {
             AppleLinkReceivedHistorySheet()
+        }
+        .sheet(isPresented: $isClipboardSheetPresented) {
+            AppleLinkClipboardSheet(peers: localSend.peers, initialPeerId: clipboardInitialPeerId)
         }
         .confirmationDialog("选择要发送到 \(peerForDirectSend?.device.alias ?? "") 的内容", isPresented: $isDirectPickerChoicePresented) {
             Button("从相册选照片/视频") { isPhotoPickerPresented = true }
@@ -654,9 +664,8 @@ struct AppleLinkTransferView: View {
                         Spacer()
 
                         Button {
-                            localSend.pushSystemClipboard(to: peer) { ok, msg in
-                                if !ok { alertMessage = msg }
-                            }
+                            clipboardInitialPeerId = peer.id
+                            isClipboardSheetPresented = true
                         } label: {
                             Image(systemName: "doc.on.clipboard")
                                 .font(.system(size: 14, weight: .medium))
@@ -737,6 +746,9 @@ struct AppleLinkSettingsView: View {
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
     @AppStorage("applelink_max_fps") private var maxFPS = 120
+    @AppStorage("applelink_latency_mode") private var latencyModeRaw = AppleLinkDiscoveryManager.SynergyLatencyMode.ultraLow.rawValue
+    @AppStorage("applelink_enable_audio") private var enableAudio = true
+    @AppStorage("applelink_edge_gestures_enabled") private var edgeGesturesEnabled = true
 
     @State private var aliasDraft = ""
     @State private var isHistoryPresented = false
@@ -810,8 +822,21 @@ struct AppleLinkSettingsView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 210)
                     }
-                    Toggle("使用独立虚拟屏 (1080×2400)", isOn: $useVirtualDisplay)
+                    HStack {
+                        Text("延迟与画质")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("延迟与画质", selection: $latencyModeRaw) {
+                            ForEach(AppleLinkDiscoveryManager.SynergyLatencyMode.allCases) { mode in
+                                Text(mode.title).tag(mode.rawValue)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    Toggle("使用独立虚拟屏", isOn: $useVirtualDisplay)
                     Toggle("连接后自动熄灭安卓物理屏", isOn: $turnScreenOff)
+                    Toggle("同步传输设备音频 (Opus 低延迟)", isOn: $enableAudio)
+                    Toggle("全屏手势导航 (左/右返回 · 底部桌面/多任务)", isOn: $edgeGesturesEnabled)
                     Toggle("启用 Scrcpy 双向剪贴板同步", isOn: $enableClipboardSync)
                 }
                 .padding(16)
@@ -1044,6 +1069,7 @@ private struct AppleLinkAddIpSheet: View {
 
 private struct AppleLinkClipboardSheet: View {
     let peers: [LocalSendPeerItem]
+    var initialPeerId: String? = nil
     @StateObject private var localSend = LocalSendClientV2.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -1091,7 +1117,10 @@ private struct AppleLinkClipboardSheet: View {
                         }
                     }
 
-                    Section(header: Text("或手动输入文本推送")) {
+                    Section(
+                        header: Text("或手动输入文本推送"),
+                        footer: Text("若使用百度等第三方输入法内置剪贴板，请直接点击上方输入框并用输入法剪贴板粘贴后发送。")
+                    ) {
                         TextEditor(text: $customText)
                             .frame(minHeight: 80)
                         Button("发送文本到目标剪贴板") {
@@ -1117,7 +1146,9 @@ private struct AppleLinkClipboardSheet: View {
             .navigationTitle("局域网剪贴板推送")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                if selectedPeerId.isEmpty, let first = peers.first {
+                if let initial = initialPeerId, peers.contains(where: { $0.id == initial }) {
+                    selectedPeerId = initial
+                } else if selectedPeerId.isEmpty, let first = peers.first {
                     selectedPeerId = first.id
                 }
             }

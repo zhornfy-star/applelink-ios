@@ -129,6 +129,21 @@ private struct LocalSendFileDTO: Codable {
     let fileName: String
     let size: Int64
     let fileType: String
+
+    init(id: String, fileName: String, size: Int64, fileType: String) {
+        self.id = id
+        self.fileName = fileName
+        self.size = size
+        self.fileType = fileType
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? "file"
+        self.size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        self.fileType = try c.decodeIfPresent(String.self, forKey: .fileType) ?? "application/octet-stream"
+    }
 }
 
 private struct PrepareUploadResponse: Codable {
@@ -215,6 +230,19 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
         super.init()
         self.receivedFiles = loadPersistedReceivedFiles()
         self.localIpAddress = Self.resolveLocalIPv4()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.queue.async {
+                if !self.isServerListening {
+                    self.startHttpServerIfNeeded()
+                }
+                self.announce()
+            }
+        }
     }
 
     static func defaultAlias() -> String {
@@ -319,9 +347,6 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
         guard let port = NWEndpoint.Port(rawValue: Self.defaultPort) else { return }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        if let ipOpts = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
-            ipOpts.version = .v4
-        }
 
         guard let listener = try? NWListener(using: params, on: port) else {
             DispatchQueue.main.async {
@@ -913,7 +938,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
     func pushSystemClipboard(to peer: LocalSendPeerItem, completion: ((Bool, String) -> Void)? = nil) {
         let text = UIPasteboard.general.string ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            let msg = "iPhone 剪贴板为空（iOS 16+ 可点「粘贴推送」免弹窗读取）"
+            let msg = "iPhone 剪贴板为空（若使用百度等第三方输入法内置剪贴板，请先点下方输入框粘贴或用「粘贴推送」）"
             DispatchQueue.main.async {
                 self.statusText = msg
                 completion?(false, msg)
@@ -1472,8 +1497,14 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             "Connection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
-        conn.send(content: payload, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            guard let self = self else {
+                conn.cancel()
+                return
+            }
+            self.queue.asyncAfter(deadline: .now() + 0.15) {
+                conn.cancel()
+            }
         })
     }
 
@@ -1515,7 +1546,10 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
     }
 
     static func cleanIPv4(_ raw: String) -> String {
-        let noZone = raw.components(separatedBy: "%").first ?? raw
+        var noZone = raw.components(separatedBy: "%").first ?? raw
+        if noZone.hasPrefix("::ffff:") {
+            noZone = String(noZone.dropFirst("::ffff:".count))
+        }
         if noZone.contains(":") || noZone == "127.0.0.1" { return "" }
         return noZone
     }

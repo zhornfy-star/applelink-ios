@@ -193,6 +193,22 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
 
     // MARK: - Zero-Touch Root Synergy Preparation & Direct Session Construction
 
+    enum SynergyLatencyMode: String, CaseIterable, Identifiable {
+        case ultraLow = "ultra_low"
+        case balanced = "balanced"
+        case hevc = "hevc"
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .ultraLow: return "极速低延迟 (H.264)"
+            case .balanced: return "均衡画质 (H.264 1080P)"
+            case .hevc: return "高压缩 (HEVC)"
+            }
+        }
+    }
+
     func prepareAndBuildSynergySession(
         device: DiscoveredAndroidDevice,
         packageName: String? = nil,
@@ -200,6 +216,8 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
         turnScreenOff: Bool = true,
         enableClipboardSync: Bool = true,
         maxFPS: Int = 120,
+        latencyMode: SynergyLatencyMode = .ultraLow,
+        enableAudio: Bool = true,
         portOverride: Int? = nil,
         completion: @escaping (Result<ScrcpySession, Error>) -> Void
     ) {
@@ -212,7 +230,9 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                 virtualDisplay: virtualDisplay,
                 turnScreenOff: turnScreenOff,
                 enableClipboardSync: enableClipboardSync,
-                maxFPS: maxFPS
+                maxFPS: maxFPS,
+                latencyMode: latencyMode,
+                enableAudio: enableAudio
             ) {
                 completion(.success(session))
             } else {
@@ -247,7 +267,9 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                            virtualDisplay: virtualDisplay,
                            turnScreenOff: turnScreenOff,
                            enableClipboardSync: enableClipboardSync,
-                           maxFPS: maxFPS
+                           maxFPS: maxFPS,
+                           latencyMode: latencyMode,
+                           enableAudio: enableAudio
                        ) {
                         DispatchQueue.main.async {
                             self.isPreparingSynergy = false
@@ -291,7 +313,9 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                                     virtualDisplay: virtualDisplay,
                                     turnScreenOff: turnScreenOff,
                                     enableClipboardSync: enableClipboardSync,
-                                    maxFPS: maxFPS
+                                    maxFPS: maxFPS,
+                                    latencyMode: latencyMode,
+                                    enableAudio: enableAudio
                                 ) {
                                     completion(.success(session))
                                 } else {
@@ -321,7 +345,9 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
         virtualDisplay: Bool = true,
         turnScreenOff: Bool = true,
         enableClipboardSync: Bool = true,
-        maxFPS: Int = 120
+        maxFPS: Int = 120,
+        latencyMode: SynergyLatencyMode = .ultraLow,
+        enableAudio: Bool = true
     ) -> ScrcpySession? {
         let clean = Self.cleanHost(host)
         guard !clean.isEmpty, port > 0 else { return nil }
@@ -329,16 +355,39 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
         let clampedFps = max(30, min(120, maxFPS))
         let model = ScrcpySessionModel(host: "adb://\(clean)", port: "\(port)")
         model.sessionName = (packageName?.isEmpty == false) ? "\(alias) · 应用" : alias
-        model.adbOptions.videoCodec = .h265
-        model.adbOptions.bitRate = clampedFps >= 120 ? "16M" : (clampedFps >= 90 ? "12M" : "8M")
+
+        switch latencyMode {
+        case .ultraLow:
+            model.adbOptions.videoCodec = .h264
+            model.adbOptions.bitRate = clampedFps >= 120 ? "8M" : (clampedFps >= 90 ? "6M" : "5M")
+            model.adbOptions.displayWidth = "864"
+            model.adbOptions.displayHeight = "1920"
+            model.adbOptions.displayDPI = "360"
+            model.adbOptions.customFlags["video-codec-options"] = "low-latency=1,priority=0,i-frame-interval=1"
+        case .balanced:
+            model.adbOptions.videoCodec = .h264
+            model.adbOptions.bitRate = clampedFps >= 120 ? "12M" : (clampedFps >= 90 ? "10M" : "8M")
+            model.adbOptions.displayWidth = "1080"
+            model.adbOptions.displayHeight = "2400"
+            model.adbOptions.displayDPI = "420"
+            model.adbOptions.customFlags["video-codec-options"] = "low-latency=1,priority=0,i-frame-interval=2"
+        case .hevc:
+            model.adbOptions.videoCodec = .h265
+            model.adbOptions.bitRate = clampedFps >= 120 ? "14M" : (clampedFps >= 90 ? "10M" : "8M")
+            model.adbOptions.displayWidth = "1080"
+            model.adbOptions.displayHeight = "2400"
+            model.adbOptions.displayDPI = "420"
+        }
+
         model.adbOptions.maxFPS = "\(clampedFps)"
-        model.adbOptions.enableAudio = true
+        model.adbOptions.enableAudio = enableAudio
         model.adbOptions.audioCodec = .opus
+        if enableAudio {
+            model.adbOptions.customFlags["audio-buffer"] = "40"
+            model.adbOptions.customFlags["audio-output-buffer"] = "5"
+        }
         model.adbOptions.enableClipboardSync = enableClipboardSync
         model.adbOptions.startNewDisplay = virtualDisplay
-        model.adbOptions.displayWidth = "1080"
-        model.adbOptions.displayHeight = "2400"
-        model.adbOptions.displayDPI = "420"
         model.adbOptions.turnScreenOff = turnScreenOff
         model.adbOptions.enableHardwareDecoding = true
         if let pkg = packageName, !pkg.isEmpty {
