@@ -42,7 +42,12 @@ jobs:
 
       - name: Build porting static libraries
         if: steps.cache-porting-libs.outputs.cache-hit != 'true'
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
+          if [ -d external/adb-mobile/external/protobuf ]; then
+            git -C external/adb-mobile/external/protobuf fetch --tags --force
+          fi
           mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
           make -C porting adb-mobile openssl vncclient libsdl ffmpeg scrcpy tsnet-forwarder
           ls -la porting/libs/iphoneos/arm64
