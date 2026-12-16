@@ -199,6 +199,7 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
         virtualDisplay: Bool = true,
         turnScreenOff: Bool = true,
         enableClipboardSync: Bool = true,
+        maxFPS: Int = 120,
         portOverride: Int? = nil,
         completion: @escaping (Result<ScrcpySession, Error>) -> Void
     ) {
@@ -210,7 +211,8 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                 packageName: packageName,
                 virtualDisplay: virtualDisplay,
                 turnScreenOff: turnScreenOff,
-                enableClipboardSync: enableClipboardSync
+                enableClipboardSync: enableClipboardSync,
+                maxFPS: maxFPS
             ) {
                 completion(.success(session))
             } else {
@@ -244,7 +246,8 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                            packageName: packageName,
                            virtualDisplay: virtualDisplay,
                            turnScreenOff: turnScreenOff,
-                           enableClipboardSync: enableClipboardSync
+                           enableClipboardSync: enableClipboardSync,
+                           maxFPS: maxFPS
                        ) {
                         DispatchQueue.main.async {
                             self.isPreparingSynergy = false
@@ -287,7 +290,8 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
                                     packageName: packageName,
                                     virtualDisplay: virtualDisplay,
                                     turnScreenOff: turnScreenOff,
-                                    enableClipboardSync: enableClipboardSync
+                                    enableClipboardSync: enableClipboardSync,
+                                    maxFPS: maxFPS
                                 ) {
                                     completion(.success(session))
                                 } else {
@@ -316,16 +320,18 @@ final class AppleLinkDiscoveryManager: NSObject, ObservableObject, URLSessionDel
         packageName: String? = nil,
         virtualDisplay: Bool = true,
         turnScreenOff: Bool = true,
-        enableClipboardSync: Bool = true
+        enableClipboardSync: Bool = true,
+        maxFPS: Int = 120
     ) -> ScrcpySession? {
         let clean = Self.cleanHost(host)
         guard !clean.isEmpty, port > 0 else { return nil }
 
+        let clampedFps = max(30, min(120, maxFPS))
         let model = ScrcpySessionModel(host: "adb://\(clean)", port: "\(port)")
         model.sessionName = (packageName?.isEmpty == false) ? "\(alias) · 应用" : alias
         model.adbOptions.videoCodec = .h265
-        model.adbOptions.bitRate = "8M"
-        model.adbOptions.maxFPS = "60"
+        model.adbOptions.bitRate = clampedFps >= 120 ? "16M" : (clampedFps >= 90 ? "12M" : "8M")
+        model.adbOptions.maxFPS = "\(clampedFps)"
         model.adbOptions.enableAudio = true
         model.adbOptions.audioCodec = .opus
         model.adbOptions.enableClipboardSync = enableClipboardSync

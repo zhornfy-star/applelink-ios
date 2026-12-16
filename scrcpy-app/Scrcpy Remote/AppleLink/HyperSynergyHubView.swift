@@ -16,6 +16,7 @@ struct AppleLinkConnectView: View {
     @AppStorage("applelink_virtual_display") private var useVirtualDisplay = true
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
+    @AppStorage("applelink_max_fps") private var maxFPS = 120
 
     @State private var refreshRotation: Double = 0
     @State private var selectedUnifiedDevice: AppleLinkUnifiedDevice?
@@ -79,6 +80,7 @@ struct AppleLinkConnectView: View {
                 useVirtualDisplay: $useVirtualDisplay,
                 turnScreenOff: $turnScreenOff,
                 enableClipboardSync: $enableClipboardSync,
+                maxFPS: $maxFPS,
                 onLaunchSynergy: { androidDev, pkg, portOverride in
                     selectedUnifiedDevice = nil
                     launchAndroidSynergy(androidDev, packageName: pkg, portOverride: portOverride)
@@ -315,6 +317,7 @@ struct AppleLinkConnectView: View {
             virtualDisplay: useVirtualDisplay,
             turnScreenOff: turnScreenOff,
             enableClipboardSync: enableClipboardSync,
+            maxFPS: maxFPS,
             portOverride: portOverride
         ) { result in
             switch result {
@@ -733,6 +736,7 @@ struct AppleLinkSettingsView: View {
     @AppStorage("applelink_virtual_display") private var useVirtualDisplay = true
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
+    @AppStorage("applelink_max_fps") private var maxFPS = 120
 
     @State private var aliasDraft = ""
     @State private var isHistoryPresented = false
@@ -794,6 +798,18 @@ struct AppleLinkSettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("妙享桌面默认参数")
                         .font(.headline)
+                    HStack {
+                        Text("投屏帧率")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("投屏帧率", selection: $maxFPS) {
+                            Text("60 Hz").tag(60)
+                            Text("90 Hz").tag(90)
+                            Text("120 Hz").tag(120)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+                    }
                     Toggle("使用独立虚拟屏 (1080×2400)", isOn: $useVirtualDisplay)
                     Toggle("连接后自动熄灭安卓物理屏", isOn: $turnScreenOff)
                     Toggle("启用 Scrcpy 双向剪贴板同步", isOn: $enableClipboardSync)
@@ -860,6 +876,7 @@ struct AppleLinkDeviceDetailSheet: View {
     @Binding var useVirtualDisplay: Bool
     @Binding var turnScreenOff: Bool
     @Binding var enableClipboardSync: Bool
+    @Binding var maxFPS: Int
     let onLaunchSynergy: (DiscoveredAndroidDevice, String?, Int?) -> Void
     let onSwitchToTransfer: () -> Void
 
@@ -883,6 +900,12 @@ struct AppleLinkDeviceDetailSheet: View {
 
                 if let androidDev = device.androidDevice {
                     Section(header: Text("妙享桌面（免配对直连）")) {
+                        Picker("投屏帧率", selection: $maxFPS) {
+                            Text("60 Hz").tag(60)
+                            Text("90 Hz").tag(90)
+                            Text("120 Hz").tag(120)
+                        }
+                        .pickerStyle(.segmented)
                         Toggle("独立虚拟屏 (1080×2400)", isOn: $useVirtualDisplay)
                         Toggle("安卓熄屏运行", isOn: $turnScreenOff)
                         Toggle("剪贴板同步", isOn: $enableClipboardSync)
@@ -1182,8 +1205,8 @@ private struct AppleLinkReceivedHistorySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                if !localSend.receivedFiles.isEmpty {
-                    ToolbarItem(placement: .destructiveAction) {
+                ToolbarItem(placement: .destructiveAction) {
+                    if !localSend.receivedFiles.isEmpty {
                         Button("清空") {
                             localSend.clearReceivedHistory()
                         }
