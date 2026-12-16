@@ -1,4 +1,4 @@
-import AVFoundation
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -15,7 +15,7 @@ struct HyperStreamCanvasView: View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
 
-            HyperStreamRepresentable(client: client)
+            HyperStreamRepresentable(client: client, targetFps: config.fps)
                 .ignoresSafeArea()
 
             if !client.isConnected && client.errorMessage == nil {
@@ -185,9 +185,10 @@ struct HyperStreamCanvasView: View {
 
 private struct HyperStreamRepresentable: UIViewControllerRepresentable {
     @ObservedObject var client: HyperStreamClient
+    let targetFps: Int
 
     func makeUIViewController(context: Context) -> HyperStreamViewController {
-        HyperStreamViewController(client: client)
+        HyperStreamViewController(client: client, targetFps: targetFps)
     }
 
     func updateUIViewController(_ uiViewController: HyperStreamViewController, context: Context) {
@@ -197,7 +198,9 @@ private struct HyperStreamRepresentable: UIViewControllerRepresentable {
 
 final class HyperStreamViewController: UIViewController {
     private let client: HyperStreamClient
-    private let displayLayer = AVSampleBufferDisplayLayer()
+    private let targetFps: Int
+    private let metalLayer = CAMetalLayer()
+    private var renderer: HyperStreamMetalRenderer?
     var streamSize: CGSize = CGSize(width: 864, height: 1920)
 
     private var activeTouches: [UITouch: UInt8] = [:]
@@ -205,13 +208,18 @@ final class HyperStreamViewController: UIViewController {
     private var bottomTriggeredSwitch = false
     private var gesturePill: UILabel?
 
-    init(client: HyperStreamClient) {
+    init(client: HyperStreamClient, targetFps: Int) {
         self.client = client
+        self.targetFps = targetFps
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        renderer?.stopDisplayLink()
     }
 
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -222,20 +230,35 @@ final class HyperStreamViewController: UIViewController {
         view.backgroundColor = .black
         view.isMultipleTouchEnabled = true
 
-        displayLayer.videoGravity = .resizeAspect
-        displayLayer.backgroundColor = UIColor.black.cgColor
-        displayLayer.frame = view.bounds
-        view.layer.addSublayer(displayLayer)
-        client.displayLayer = displayLayer
+        metalLayer.contentsScale = UIScreen.main.scale
+        metalLayer.frame = view.bounds
+        view.layer.addSublayer(metalLayer)
+
+        let r = HyperStreamMetalRenderer(metalLayer: metalLayer, targetFps: targetFps)
+        renderer = r
+        client.renderer = r
 
         installEdgeGestures()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        renderer?.startDisplayLink()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        renderer?.stopDisplayLink()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = view.bounds
+        metalLayer.frame = view.bounds
+        let scale = UIScreen.main.scale
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: view.bounds.width * scale, height: view.bounds.height * scale)
         CATransaction.commit()
     }
 

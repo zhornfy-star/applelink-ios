@@ -66,6 +66,7 @@ final class AlspFrameAssembler {
         let fragCount: Int
         let lastShardLen: Int
         let timestampUs: Int64
+        let createdAt: CFAbsoluteTime
         var shards: [Data?]
         var receivedDataCount: Int = 0
         var fecShard: Data?
@@ -96,6 +97,7 @@ final class AlspFrameAssembler {
             fragCount: fragCount,
             lastShardLen: lastLen,
             timestampUs: header.timestampUs,
+            createdAt: CFAbsoluteTimeGetCurrent(),
             shards: Array(repeating: nil, count: fragCount),
             receivedDataCount: 0,
             fecShard: nil
@@ -153,7 +155,7 @@ final class AlspFrameAssembler {
         }
 
         pending[header.frameId] = frame
-        if pending.count > 4 {
+        if pending.count > 8 {
             if let oldestId = pending.keys.min() {
                 pending.removeValue(forKey: oldestId)
                 onPacketLoss?()
@@ -165,7 +167,13 @@ final class AlspFrameAssembler {
     private func completeAndPrune(frameId: UInt32) {
         pending.removeValue(forKey: frameId)
         lastCompletedFrameId = frameId
-        let staleIds = pending.keys.filter { $0 < frameId }
+        let now = CFAbsoluteTimeGetCurrent()
+        let staleIds = pending.compactMap { (id, f) -> UInt32? in
+            if frameId > id + 2 || (now - f.createdAt) > 0.025 {
+                return id
+            }
+            return nil
+        }
         if !staleIds.isEmpty {
             for id in staleIds {
                 pending.removeValue(forKey: id)

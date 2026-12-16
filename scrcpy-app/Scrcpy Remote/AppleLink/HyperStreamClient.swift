@@ -1,7 +1,10 @@
 import AVFoundation
 import CoreMedia
+import CoreVideo
 import Darwin
 import Foundation
+import Metal
+import QuartzCore
 import UIKit
 import VideoToolbox
 
@@ -23,12 +26,208 @@ struct HyperStreamLaunchConfig: Identifiable, Hashable {
     let enableFec: Bool
 }
 
+final class HyperStreamMetalRenderer {
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VertexOut {
+        float4 position [[position]];
+        float2 texCoord;
+    };
+
+    struct Uniforms {
+        float2 scale;
+    };
+
+    vertex VertexOut alspVertex(uint vid [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
+        const float2 pos[4] = {
+            float2(-1.0, -1.0),
+            float2( 1.0, -1.0),
+            float2(-1.0,  1.0),
+            float2( 1.0,  1.0)
+        };
+        const float2 uv[4] = {
+            float2(0.0, 1.0),
+            float2(1.0, 1.0),
+            float2(0.0, 0.0),
+            float2(1.0, 0.0)
+        };
+        VertexOut out;
+        out.position = float4(pos[vid] * u.scale, 0.0, 1.0);
+        out.texCoord = uv[vid];
+        return out;
+    }
+
+    fragment float4 alspFragment(VertexOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+        constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        return tex.sample(s, in.texCoord);
+    }
+    """
+
+    private let metalLayer: CAMetalLayer
+    private let targetFps: Int
+    private let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private let pipelineState: MTLRenderPipelineState?
+    private var textureCache: CVMetalTextureCache?
+
+    private var frameLock = os_unfair_lock_s()
+    private var latestPixelBuffer: CVPixelBuffer?
+    private var latestSeq: UInt64 = 0
+    private var lastRenderedSeq: UInt64 = 0
+    private var videoSize = CGSize(width: 864, height: 1920)
+    private var displayLink: CADisplayLink?
+
+    init(metalLayer: CAMetalLayer, targetFps: Int) {
+        self.metalLayer = metalLayer
+        self.targetFps = max(30, min(120, targetFps))
+        let dev = MTLCreateSystemDefaultDevice()
+        self.device = dev
+        self.commandQueue = dev?.makeCommandQueue()
+
+        metalLayer.device = dev
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.maximumDrawableCount = 2
+
+        if let dev = dev {
+            var cache: CVMetalTextureCache?
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
+            self.textureCache = cache
+
+            if let lib = try? dev.makeLibrary(source: Self.shaderSource, options: nil),
+               let vf = lib.makeFunction(name: "alspVertex"),
+               let ff = lib.makeFunction(name: "alspFragment") {
+                let desc = MTLRenderPipelineDescriptor()
+                desc.vertexFunction = vf
+                desc.fragmentFunction = ff
+                desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+                self.pipelineState = try? dev.makeRenderPipelineState(descriptor: desc)
+            } else {
+                self.pipelineState = nil
+            }
+        } else {
+            self.pipelineState = nil
+        }
+    }
+
+    deinit {
+        stopDisplayLink()
+    }
+
+    func updateVideoSize(_ size: CGSize) {
+        os_unfair_lock_lock(&frameLock)
+        videoSize = size
+        os_unfair_lock_unlock(&frameLock)
+    }
+
+    func submitDecodedFrame(_ pixelBuffer: CVPixelBuffer) {
+        os_unfair_lock_lock(&frameLock)
+        latestPixelBuffer = pixelBuffer
+        latestSeq &+= 1
+        os_unfair_lock_unlock(&frameLock)
+    }
+
+    func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(onVSync))
+        let f = Float(targetFps)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: f, maximum: f, preferred: f)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        os_unfair_lock_lock(&frameLock)
+        latestPixelBuffer = nil
+        os_unfair_lock_unlock(&frameLock)
+    }
+
+    @objc private func onVSync() {
+        os_unfair_lock_lock(&frameLock)
+        let seq = latestSeq
+        let pb = latestPixelBuffer
+        let vSize = videoSize
+        os_unfair_lock_unlock(&frameLock)
+
+        guard seq != lastRenderedSeq,
+              let pixelBuffer = pb,
+              let queue = commandQueue,
+              let pipeline = pipelineState,
+              let cache = textureCache else {
+            return
+        }
+        lastRenderedSeq = seq
+
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return }
+
+        var cvTex: CVMetalTexture?
+        let rc = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            cache,
+            pixelBuffer,
+            nil,
+            .bgra8Unorm,
+            width,
+            height,
+            0,
+            &cvTex
+        )
+        guard rc == kCVReturnSuccess,
+              let unwrappedCvTex = cvTex,
+              let mtlTex = CVMetalTextureGetTexture(unwrappedCvTex),
+              let drawable = metalLayer.nextDrawable() else {
+            return
+        }
+
+        let drawableW = max(1.0, Double(metalLayer.drawableSize.width))
+        let drawableH = max(1.0, Double(metalLayer.drawableSize.height))
+        let srcW = vSize.width > 0 ? Double(vSize.width) : Double(width)
+        let srcH = vSize.height > 0 ? Double(vSize.height) : Double(height)
+
+        let viewAspect = drawableW / drawableH
+        let videoAspect = srcW / srcH
+        var scaleX: Float = 1.0
+        var scaleY: Float = 1.0
+        if videoAspect > viewAspect {
+            scaleY = Float(viewAspect / videoAspect)
+        } else {
+            scaleX = Float(videoAspect / viewAspect)
+        }
+        var scaleVec = SIMD2<Float>(scaleX, scaleY)
+
+        let rpd = MTLRenderPassDescriptor()
+        rpd.colorAttachments[0].texture = drawable.texture
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        rpd.colorAttachments[0].storeAction = .store
+
+        guard let cmdBuf = queue.makeCommandBuffer(),
+              let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+            return
+        }
+        enc.setRenderPipelineState(pipeline)
+        enc.setVertexBytes(&scaleVec, length: MemoryLayout<SIMD2<Float>>.size, index: 0)
+        enc.setFragmentTexture(mtlTex, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        enc.endEncoding()
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+    }
+}
+
 final class HyperStreamAudioPlayer {
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private let lock = NSLock()
     private var ringBuffer: [Int16]
-    private let capacity = 48000 * 2 // 1s max storage, capped at 35ms active
+    private let capacity = 48000 * 2
     private let maxBufferedSamples = 3360 // 35ms @ 48kHz stereo
     private var writeIdx = 0
     private var readIdx = 0
@@ -48,7 +247,6 @@ final class HyperStreamAudioPlayer {
             try session.setPreferredIOBufferDuration(0.005)
             try session.setActive(true)
         } catch {
-            // Non-fatal
         }
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else { return }
@@ -61,7 +259,6 @@ final class HyperStreamAudioPlayer {
             self.lock.lock()
             let toRead = min(samplesNeeded, self.available)
             if abl.count >= 2 {
-                // Non-interleaved Float32 (standard AVAudioFormat)
                 let left = abl[0].mData?.assumingMemoryBound(to: Float.self)
                 let right = abl[1].mData?.assumingMemoryBound(to: Float.self)
                 for f in 0..<frames {
@@ -150,7 +347,7 @@ final class HyperStreamClient: ObservableObject {
     @Published var streamSize: CGSize = CGSize(width: 864, height: 1920)
     @Published var isScreenOff: Bool = true
 
-    weak var displayLayer: AVSampleBufferDisplayLayer?
+    weak var renderer: HyperStreamMetalRenderer?
 
     private var config: HyperStreamLaunchConfig?
     private var udpFd: Int32 = -1
@@ -159,23 +356,26 @@ final class HyperStreamClient: ObservableObject {
     private var isRunning = false
     private var recvThread: Thread?
     private var pingTimer: Timer?
+    private var telemetryTimer: Timer?
 
     private let assembler = AlspFrameAssembler()
     private let audioPlayer = HyperStreamAudioPlayer()
     private var lastIdrRequestTime: CFTimeInterval = 0
+    private var awaitingKeyframe = true
 
-    // VideoToolbox / FormatDescription state
+    // VideoToolbox state
     private var formatDesc: CMVideoFormatDescription?
+    private var decompressionSession: VTDecompressionSession?
     private var isHevc = false
     private var cachedVps: Data?
     private var cachedSps: Data?
     private var cachedPps: Data?
     private var frameTimestampCounter: Int64 = 0
 
-    // Telemetry counters
-    private var framesInWindow = 0
-    private var bytesInWindow = 0
-    private var lastTelemetryTime: CFTimeInterval = CACurrentMediaTime()
+    // Telemetry counters (protected by statsLock)
+    private var statsLock = os_unfair_lock_s()
+    private var decodedFramesWindow: Int = 0
+    private var bytesReceivedWindow: Int = 0
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -190,8 +390,10 @@ final class HyperStreamClient: ObservableObject {
         self.isHevc = config.codec.lowercased() == "hevc"
         self.isScreenOff = config.turnScreenOff
         self.streamSize = CGSize(width: config.width, height: config.height)
+        self.renderer?.updateVideoSize(self.streamSize)
         self.errorMessage = nil
         self.statusMessage = "正在初始化 UDP 端口..."
+        self.awaitingKeyframe = true
 
         guard let localPort = openAndBindUdpSocket() else {
             DispatchQueue.main.async {
@@ -211,6 +413,7 @@ final class HyperStreamClient: ObservableObject {
 
         assembler.reset()
         assembler.onPacketLoss = { [weak self] in
+            self?.awaitingKeyframe = true
             self?.requestIdrThrottled()
         }
 
@@ -286,10 +489,12 @@ final class HyperStreamClient: ObservableObject {
                 t.start()
 
                 DispatchQueue.main.async {
-                    self.streamSize = CGSize(width: actualW, height: actualH)
+                    let sz = CGSize(width: actualW, height: actualH)
+                    self.streamSize = sz
+                    self.renderer?.updateVideoSize(sz)
                     self.isConnected = true
                     self.statusMessage = "极速直连已就绪"
-                    self.startPingTimer()
+                    self.startTimers()
                     self.sendControl(AlspControlBuilder.ping(clientTimeUs: Self.nowUs()))
                     self.sendControl(AlspControlBuilder.requestIdr())
                 }
@@ -304,6 +509,8 @@ final class HyperStreamClient: ObservableObject {
         isRunning = false
         pingTimer?.invalidate()
         pingTimer = nil
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
 
         if wasRunning {
             sendControl(AlspControlBuilder.stop())
@@ -318,6 +525,7 @@ final class HyperStreamClient: ObservableObject {
 
         closeSocket()
         audioPlayer.stop()
+        invalidateDecompressionSession()
         formatDesc = nil
         cachedVps = nil
         cachedSps = nil
@@ -325,6 +533,7 @@ final class HyperStreamClient: ObservableObject {
 
         DispatchQueue.main.async {
             self.isConnected = false
+            self.fps = 0
         }
     }
 
@@ -360,17 +569,31 @@ final class HyperStreamClient: ObservableObject {
         sendControl(AlspControlBuilder.setOrientation(landscape: wantLandscape))
     }
 
-    private func startPingTimer() {
+    private func startTimers() {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isRunning else { return }
             self.sendControl(AlspControlBuilder.ping(clientTimeUs: Self.nowUs()))
         }
+
+        telemetryTimer?.invalidate()
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.isRunning else { return }
+            os_unfair_lock_lock(&self.statsLock)
+            let frames = self.decodedFramesWindow
+            let bytes = self.bytesReceivedWindow
+            self.decodedFramesWindow = 0
+            self.bytesReceivedWindow = 0
+            os_unfair_lock_unlock(&self.statsLock)
+
+            self.fps = frames
+            self.bitrateMbps = (Double(bytes) * 8.0) / 1_000_000.0
+        }
     }
 
     private func requestIdrThrottled() {
         let now = CACurrentMediaTime()
-        if now - lastIdrRequestTime >= 0.12 {
+        if now - lastIdrRequestTime >= 0.45 {
             lastIdrRequestTime = now
             sendControl(AlspControlBuilder.requestIdr())
         }
@@ -464,7 +687,9 @@ final class HyperStreamClient: ObservableObject {
 
             switch header.type {
             case AlspConstants.typeVideoData, AlspConstants.typeVideoFec:
-                bytesInWindow += n
+                os_unfair_lock_lock(&statsLock)
+                bytesReceivedWindow += n
+                os_unfair_lock_unlock(&statsLock)
                 if let frame = assembler.feed(header: header, payload: payload) {
                     if frame.recoveredByFec {
                         DispatchQueue.main.async {
@@ -485,7 +710,9 @@ final class HyperStreamClient: ObservableObject {
                     DispatchQueue.main.async {
                         self.rttMs = self.rttMs == 0 ? rtt : (self.rttMs * 0.6 + rtt * 0.4)
                         if w > 0 && h > 0 && (Int(self.streamSize.width) != w || Int(self.streamSize.height) != h) {
-                            self.streamSize = CGSize(width: w, height: h)
+                            let sz = CGSize(width: w, height: h)
+                            self.streamSize = sz
+                            self.renderer?.updateVideoSize(sz)
                         }
                     }
                 } else {
@@ -497,20 +724,6 @@ final class HyperStreamClient: ObservableObject {
             default:
                 break
             }
-
-            let now = CACurrentMediaTime()
-            let dt = now - lastTelemetryTime
-            if dt >= 1.0 {
-                let measuredFps = Int(round(Double(framesInWindow) / dt))
-                let measuredMbps = (Double(bytesInWindow) * 8.0 / dt) / 1_000_000.0
-                framesInWindow = 0
-                bytesInWindow = 0
-                lastTelemetryTime = now
-                DispatchQueue.main.async {
-                    self.fps = measuredFps
-                    self.bitrateMbps = measuredMbps
-                }
-            }
         }
     }
 
@@ -518,12 +731,15 @@ final class HyperStreamClient: ObservableObject {
         let useHevc = (frame.flags & AlspConstants.flagHevc) != 0
         if useHevc != isHevc {
             isHevc = useHevc
+            invalidateDecompressionSession()
             formatDesc = nil
             cachedVps = nil
             cachedSps = nil
             cachedPps = nil
+            awaitingKeyframe = true
         }
 
+        let isKeyframe = (frame.flags & AlspConstants.flagKeyframe) != 0
         let nalUnits = splitAnnexBNalUnits(frame.payload)
         var vclNals: [Data] = []
         var paramsChanged = false
@@ -553,10 +769,18 @@ final class HyperStreamClient: ObservableObject {
             }
         }
 
-        if paramsChanged || formatDesc == nil {
-            rebuildFormatDescription()
+        if paramsChanged || formatDesc == nil || decompressionSession == nil {
+            rebuildFormatAndDecompressionSession()
         }
-        guard !vclNals.isEmpty, let fmt = formatDesc else { return }
+
+        if awaitingKeyframe {
+            if !isKeyframe {
+                return
+            }
+            awaitingKeyframe = false
+        }
+
+        guard !vclNals.isEmpty, let fmt = formatDesc, let vtSession = decompressionSession else { return }
 
         var totalAvccLen = 0
         for nal in vclNals {
@@ -610,31 +834,22 @@ final class HyperStreamClient: ObservableObject {
         )
         guard statusSample == noErr, let sb = sampleBuffer else { return }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
-        }
-
-        framesInWindow += 1
-        DispatchQueue.main.async { [weak self] in
-            guard let layer = self?.displayLayer else { return }
-            if layer.status == .failed {
-                layer.flush()
-                self?.requestIdrThrottled()
-                return
-            }
-            if !layer.isReadyForMoreMediaData {
-                layer.flush()
-            }
-            layer.enqueue(sb)
+        var infoFlagsOut: VTDecodeInfoFlags = []
+        let decodeStatus = VTDecompressionSessionDecodeFrame(
+            vtSession,
+            sampleBuffer: sb,
+            flags: [._EnableAsynchronousDecompression],
+            frameRefcon: nil,
+            infoFlagsOut: &infoFlagsOut
+        )
+        if decodeStatus == kVTInvalidSessionErr || decodeStatus == kVTVideoDecoderMalfunctionErr {
+            awaitingKeyframe = true
+            invalidateDecompressionSession()
+            requestIdrThrottled()
         }
     }
 
-    private func rebuildFormatDescription() {
+    private func rebuildFormatAndDecompressionSession() {
         var newDesc: CMVideoFormatDescription?
         if isHevc {
             guard let vps = cachedVps, let sps = cachedSps, let pps = cachedPps else { return }
@@ -660,10 +875,9 @@ final class HyperStreamClient: ObservableObject {
                     }
                 }
             }
-            if status == noErr, let desc = newDesc {
-                formatDesc = desc
-                updateDimFromDesc(desc)
-            }
+            guard status == noErr, let desc = newDesc else { return }
+            formatDesc = desc
+            updateDimFromDesc(desc)
         } else {
             guard let sps = cachedSps, let pps = cachedPps else { return }
             let status = sps.withUnsafeBytes { spsRaw in
@@ -684,10 +898,55 @@ final class HyperStreamClient: ObservableObject {
                     )
                 }
             }
-            if status == noErr, let desc = newDesc {
-                formatDesc = desc
-                updateDimFromDesc(desc)
-            }
+            guard status == noErr, let desc = newDesc else { return }
+            formatDesc = desc
+            updateDimFromDesc(desc)
+        }
+
+        guard let desc = formatDesc else { return }
+        invalidateDecompressionSession()
+
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        var callbackRecord = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: { refcon, _, status, _, imageBuffer, _, _ in
+                guard status == noErr,
+                      let refcon = refcon,
+                      let pb = imageBuffer else { return }
+                let client = Unmanaged<HyperStreamClient>.fromOpaque(refcon).takeUnretainedValue()
+                client.onDecodedPixelBuffer(pb)
+            },
+            decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque()
+        )
+        var session: VTDecompressionSession?
+        let rc = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: desc,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: &callbackRecord,
+            decompressionSessionOut: &session
+        )
+        if rc == noErr, let vt = session {
+            VTSessionSetProperty(vt, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+            decompressionSession = vt
+        }
+    }
+
+    private func onDecodedPixelBuffer(_ pixelBuffer: CVPixelBuffer) {
+        os_unfair_lock_lock(&statsLock)
+        decodedFramesWindow += 1
+        os_unfair_lock_unlock(&statsLock)
+        renderer?.submitDecodedFrame(pixelBuffer)
+    }
+
+    private func invalidateDecompressionSession() {
+        if let vt = decompressionSession {
+            VTDecompressionSessionWaitForAsynchronousFrames(vt)
+            VTDecompressionSessionInvalidate(vt)
+            decompressionSession = nil
         }
     }
 
@@ -697,6 +956,7 @@ final class HyperStreamClient: ObservableObject {
             let sz = CGSize(width: Int(dims.width), height: Int(dims.height))
             DispatchQueue.main.async {
                 self.streamSize = sz
+                self.renderer?.updateVideoSize(sz)
             }
         }
     }
