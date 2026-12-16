@@ -7,6 +7,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AppleLink uses the local network for native Android Wireless Debugging (mDNS), screen synergy, and LocalSend v2 file transfer.</string>
 	<key>NSBonjourServices</key>
