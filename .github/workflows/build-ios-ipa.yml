@@ -30,6 +30,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          curl -fSL "https://raw.githubusercontent.com/FFmpeg/gas-preprocessor/master/gas-preprocessor.pl" -o "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
+          chmod +x "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/protoc/bin/protoc" --version
 
