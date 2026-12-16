@@ -26,7 +26,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           brew update
-          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool
+          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -35,15 +35,15 @@ jobs:
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/protoc/bin/protoc" --version
 
-      - name: Cache prebuilt porting static libraries
-        id: cache-porting-libs
+      - name: Cache base porting static libraries
+        id: cache-base-libs
         uses: actions/cache@v4
         with:
           path: porting/libs
-          key: porting-libs-${{ runner.os }}-${{ hashFiles('porting/Makefile', 'porting/scripts/**', '.gitmodules') }}
+          key: porting-base-libs-${{ runner.os }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', 'porting/scripts/make-vncclient.sh', '.gitmodules') }}
 
-      - name: Build porting static libraries
-        if: steps.cache-porting-libs.outputs.cache-hit != 'true'
+      - name: Build base porting static libraries
+        if: steps.cache-base-libs.outputs.cache-hit != 'true'
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
@@ -51,7 +51,13 @@ jobs:
             git -C external/adb-mobile/external/protobuf fetch --tags --force
           fi
           mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
-          make -C porting adb-mobile openssl vncclient libsdl ffmpeg scrcpy tsnet-forwarder
+          make -C porting adb-mobile openssl vncclient libsdl ffmpeg
+
+      - name: Build scrcpy and tsnet static libraries
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: |
+          make -C porting scrcpy tsnet-forwarder
           ls -la porting/libs/iphoneos/arm64
 
       - name: Build unsigned Release app bundle
