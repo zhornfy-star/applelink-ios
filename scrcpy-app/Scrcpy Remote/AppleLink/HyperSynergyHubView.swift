@@ -1388,6 +1388,7 @@ struct HyperSynergyHubView: View {
                     userInfo: ["session": session.sessionModel]
                 )
             },
+            onLaunchUltraStream: { _ in },
             onOpenTransferTab: {},
             onOpenSettingsTab: {},
             onOpenSessionsView: {},
