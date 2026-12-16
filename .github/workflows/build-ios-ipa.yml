@@ -27,13 +27,11 @@ jobs:
         run: |
           brew update
           brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool
-          brew unlink protobuf || true
-          if [ -f external/adb-mobile/porting/protobuf.rb ]; then
-            (cd external/adb-mobile && brew install ./porting/protobuf.rb)
-          else
-            brew install protobuf
-          fi
-          protoc --version
+          mkdir -p "$RUNNER_TEMP/protoc"
+          curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/protoc/bin/protoc" --version
 
       - name: Cache prebuilt porting static libraries
         id: cache-porting-libs
