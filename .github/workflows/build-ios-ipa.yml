@@ -30,10 +30,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          chmod +x "$RUNNER_TEMP/protoc/bin/protoc"
+          # Ensure both PATH and Homebrew's ProtobufConfig.cmake invoke protoc 28.3
+          # to match adb-mobile's bundled protobuf headers/runtime.
+          cp -f "$RUNNER_TEMP/protoc/bin/protoc" "$(brew --prefix protobuf)/bin/protoc"
           curl -fSL "https://raw.githubusercontent.com/FFmpeg/gas-preprocessor/master/gas-preprocessor.pl" -o "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
           chmod +x "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/protoc/bin/protoc" --version
+          "$(brew --prefix protobuf)/bin/protoc" --version
 
       - name: Identify native build inputs
         id: native
@@ -76,7 +81,8 @@ jobs:
           list(TRANSFORM headers REPLACE "^-I" "")
           include_directories(BEFORE ${headers})
           EOF
-          sed -i '' 's|^cmake -DANDROID_TOOLS_USE_BUNDLED_FMT|cmake -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/adb-includes.cmake" -DANDROID_TOOLS_USE_BUNDLED_FMT|' "$scripts/make-adb.sh"
+          sed -i '' "s|^cmake -DANDROID_TOOLS_USE_BUNDLED_FMT|cmake -DCMAKE_PROJECT_INCLUDE=\"$RUNNER_TEMP/adb-includes.cmake\" -DProtobuf_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DPROTOBUF_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DProtobuf_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DPROTOBUF_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DANDROID_TOOLS_USE_BUNDLED_FMT|" "$scripts/make-adb.sh"
+          export PATH="$RUNNER_TEMP/protoc/bin:$PATH"
           ADB_INCLUDES="$includes" make -C porting adb-mobile
           nm -arch arm64 -gU porting/libs/iphoneos/arm64/libadb-full.a | awk '$NF == "_adb_commandline_porting" && $(NF-1) == "T" {found=1} END {exit !found}'
           make -C porting openssl libsdl ffmpeg
