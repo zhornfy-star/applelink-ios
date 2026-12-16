@@ -8,11 +8,14 @@ struct AppleLinkConnectView: View {
     @StateObject private var localSend = LocalSendClientV2.shared
 
     let onConnectSession: (ScrcpySession) -> Void
+    let onLaunchUltraStream: (HyperStreamLaunchConfig) -> Void
     let onOpenTransferTab: () -> Void
     let onOpenSettingsTab: () -> Void
     let onOpenSessionsView: () -> Void
     let onOpenActionsView: () -> Void
 
+    @AppStorage("applelink_use_ultra_stream") private var useUltraStream = true
+    @AppStorage("applelink_ultra_fec") private var ultraFecEnabled = true
     @AppStorage("applelink_virtual_display") private var useVirtualDisplay = true
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
@@ -314,6 +317,48 @@ struct AppleLinkConnectView: View {
 
     private func launchAndroidSynergy(_ device: DiscoveredAndroidDevice, packageName: String?, portOverride: Int?) {
         let mode = AppleLinkDiscoveryManager.SynergyLatencyMode(rawValue: latencyModeRaw) ?? .ultraLow
+        if useUltraStream && portOverride == nil {
+            let clampedFps = max(30, min(120, maxFPS))
+            let width: Int
+            let height: Int
+            let dpi: Int
+            let bitrate: Int
+            let codec: String
+            switch mode {
+            case .ultraLow:
+                width = 864; height = 1920; dpi = 360
+                bitrate = clampedFps >= 120 ? 8_000_000 : (clampedFps >= 90 ? 6_000_000 : 5_000_000)
+                codec = "h264"
+            case .balanced:
+                width = 1080; height = 2400; dpi = 420
+                bitrate = clampedFps >= 120 ? 12_000_000 : (clampedFps >= 90 ? 10_000_000 : 8_000_000)
+                codec = "h264"
+            case .hevc:
+                width = 1080; height = 2400; dpi = 420
+                bitrate = clampedFps >= 120 ? 14_000_000 : (clampedFps >= 90 ? 10_000_000 : 8_000_000)
+                codec = "hevc"
+            }
+            let apiPort = device.localSendPort > 0 ? device.localSendPort : 53317
+            let cfg = HyperStreamLaunchConfig(
+                host: device.host,
+                httpPort: apiPort,
+                alias: device.alias,
+                packageName: packageName,
+                width: width,
+                height: height,
+                dpi: dpi,
+                fps: clampedFps,
+                bitrate: bitrate,
+                codec: codec,
+                virtualDisplay: useVirtualDisplay,
+                turnScreenOff: turnScreenOff,
+                enableAudio: enableAudio,
+                enableFec: ultraFecEnabled
+            )
+            onLaunchUltraStream(cfg)
+            return
+        }
+
         discovery.prepareAndBuildSynergySession(
             device: device,
             packageName: packageName,
@@ -742,6 +787,8 @@ struct AppleLinkSettingsView: View {
     let onOpenSessionsView: () -> Void
     let onOpenActionsView: () -> Void
 
+    @AppStorage("applelink_use_ultra_stream") private var useUltraStream = true
+    @AppStorage("applelink_ultra_fec") private var ultraFecEnabled = true
     @AppStorage("applelink_virtual_display") private var useVirtualDisplay = true
     @AppStorage("applelink_turn_screen_off") private var turnScreenOff = true
     @AppStorage("applelink_clipboard_sync") private var enableClipboardSync = true
@@ -810,6 +857,20 @@ struct AppleLinkSettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("妙享桌面默认参数")
                         .font(.headline)
+                    HStack {
+                        Text("投屏引擎")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("投屏引擎", selection: $useUltraStream) {
+                            Text("极速内核 (UDP)").tag(true)
+                            Text("兼容 (Scrcpy)").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+                    }
+                    if useUltraStream {
+                        Toggle("UDP 前向纠错 (抗 Wi-Fi 丢包)", isOn: $ultraFecEnabled)
+                    }
                     HStack {
                         Text("投屏帧率")
                             .font(.subheadline)

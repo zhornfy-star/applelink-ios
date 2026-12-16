@@ -189,7 +189,8 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
 
     private let queue = DispatchQueue(label: "com.applelink.ios.localsend", qos: .userInitiated)
     private var multicastGroup: NWConnectionGroup?
-    private var httpListener: NWListener?
+    private var serverSocketFd: Int32 = -1
+    private let serverLock = NSLock()
     private var incomingSessions: [String: IncomingUploadSession] = [:]
     private let sessionsLock = NSLock()
     private var activeUploadTaskMap: [Int: String] = [:]
@@ -289,8 +290,13 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
     func stopDiscovery() {
         multicastGroup?.cancel()
         multicastGroup = nil
-        httpListener?.cancel()
-        httpListener = nil
+        serverLock.lock()
+        let fd = serverSocketFd
+        serverSocketFd = -1
+        serverLock.unlock()
+        if fd >= 0 {
+            Darwin.close(fd)
+        }
         DispatchQueue.main.async {
             self.isServerListening = false
         }
@@ -340,37 +346,84 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
     }
 
     private func startHttpServerIfNeeded() {
-        if httpListener != nil && isServerListening { return }
-        httpListener?.cancel()
-        httpListener = nil
-
-        guard let port = NWEndpoint.Port(rawValue: Self.defaultPort) else { return }
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-
-        guard let listener = try? NWListener(using: params, on: port) else {
-            DispatchQueue.main.async {
-                self.isServerListening = false
-            }
+        serverLock.lock()
+        if serverSocketFd >= 0 {
+            serverLock.unlock()
             return
         }
-        listener.stateUpdateHandler = { [weak self] state in
-            DispatchQueue.main.async {
-                switch state {
-                case .ready:
-                    self?.isServerListening = true
-                case .failed, .cancelled:
-                    self?.isServerListening = false
-                default:
-                    break
-                }
+
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            serverLock.unlock()
+            DispatchQueue.main.async { self.isServerListening = false }
+            return
+        }
+
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = Self.defaultPort.bigEndian
+        addr.sin_addr.s_addr = INADDR_ANY.bigEndian
+
+        let bindOk = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        listener.newConnectionHandler = { [weak self] conn in
-            self?.handleIncomingHttpConnection(conn)
+        guard bindOk == 0, Darwin.listen(fd, 32) == 0 else {
+            Darwin.close(fd)
+            serverLock.unlock()
+            DispatchQueue.main.async { self.isServerListening = false }
+            return
         }
-        listener.start(queue: queue)
-        httpListener = listener
+
+        serverSocketFd = fd
+        serverLock.unlock()
+
+        DispatchQueue.main.async {
+            self.isServerListening = true
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop(listenFd: fd)
+        }
+    }
+
+    private func acceptLoop(listenFd: Int32) {
+        while true {
+            var clientAddr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFd = withUnsafeMutablePointer(to: &clientAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(listenFd, $0, &len)
+                }
+            }
+            if clientFd < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+
+            var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var addrCopy = clientAddr.sin_addr
+            inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN))
+            let remoteIp = Self.cleanIPv4(String(cString: ipBuf))
+
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                self?.handlePosixClient(fd: clientFd, remoteIp: remoteIp)
+            }
+        }
+
+        serverLock.lock()
+        if serverSocketFd == listenFd {
+            serverSocketFd = -1
+            DispatchQueue.main.async { self.isServerListening = false }
+        }
+        serverLock.unlock()
     }
 
     private func reprobeSavedManualIps() {
@@ -1017,55 +1070,54 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
         tryPush([primaryProto, fallbackProto], lastError: nil)
     }
 
-    // MARK: - Local HTTP/1.1 Server Handler
+    // MARK: - Local HTTP/1.1 POSIX Server Handler
 
-    private func handleIncomingHttpConnection(_ conn: NWConnection) {
-        conn.start(queue: queue)
-        var remoteIp = "0.0.0.0"
-        if case let .hostPort(host, _) = conn.endpoint {
-            remoteIp = Self.cleanIPv4("\(host)")
+    private func handlePosixClient(fd: Int32, remoteIp: String) {
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 15, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        defer {
+            Darwin.shutdown(fd, SHUT_WR)
+            Darwin.close(fd)
         }
 
         var headerBuffer = Data()
         let delimiter = Data([13, 10, 13, 10]) // \r\n\r\n
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        var initialBody = Data()
+        var headerData: Data?
 
-        func receiveHeaders() {
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                if let data = data, !data.isEmpty {
-                    headerBuffer.append(data)
-                    if let range = headerBuffer.range(of: delimiter) {
-                        let headerData = headerBuffer.subdata(in: 0..<range.lowerBound)
-                        let remainder = headerBuffer.subdata(in: range.upperBound..<headerBuffer.count)
-                        self.processParsedHttpRequest(conn: conn, remoteIp: remoteIp, headerData: headerData, initialBody: remainder)
-                        return
-                    }
-                }
-                if isComplete || error != nil || headerBuffer.count > 65536 {
-                    conn.cancel()
-                    return
-                }
-                receiveHeaders()
+        while headerBuffer.count <= 65536 {
+            let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n <= 0 { return }
+
+            // Reject TLS ClientHello (0x16) or non-ASCII HTTP method in <1ms so Android HTTPS probes fall back to HTTP immediately
+            if headerBuffer.isEmpty && (chunk[0] == 0x16 || chunk[0] < 0x41 || chunk[0] > 0x5A) {
+                return
+            }
+
+            headerBuffer.append(chunk, count: n)
+            if let range = headerBuffer.range(of: delimiter) {
+                headerData = headerBuffer.subdata(in: 0..<range.lowerBound)
+                initialBody = headerBuffer.subdata(in: range.upperBound..<headerBuffer.count)
+                break
             }
         }
 
-        receiveHeaders()
-    }
+        guard let hdrBytes = headerData,
+              let headerStr = String(data: hdrBytes, encoding: .utf8) ?? String(data: hdrBytes, encoding: .ascii) else {
+            return
+        }
 
-    private func processParsedHttpRequest(conn: NWConnection, remoteIp: String, headerData: Data, initialBody: Data) {
-        guard let headerStr = String(data: headerData, encoding: .utf8) ?? String(data: headerData, encoding: .ascii) else {
-            conn.cancel()
-            return
-        }
         let lines = headerStr.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else {
-            conn.cancel()
-            return
-        }
+        guard let requestLine = lines.first else { return }
         let reqParts = requestLine.split(separator: " ", maxSplits: 2).map(String.init)
-        guard reqParts.count >= 2 else {
-            conn.cancel()
-            return
-        }
+        guard reqParts.count >= 2 else { return }
+
         let method = reqParts[0].uppercased()
         let rawTarget = reqParts[1]
         let comps = URLComponents(string: rawTarget)
@@ -1085,8 +1137,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
         }
 
         if let expect = headers["expect"], expect.lowercased().contains("100-continue") {
-            let cont = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
-            conn.send(content: cont, completion: .contentProcessed({ _ in }))
+            _ = writeAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
         }
 
         let isChunked = headers["transfer-encoding"]?.lowercased().contains("chunked") == true
@@ -1104,12 +1155,12 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             guard let sess = session,
                   let meta = sess.files[fileId],
                   sess.tokens[fileId] == token else {
-                sendJsonResponse(conn: conn, status: 403, json: #"{"message":"Invalid session or token"}"#)
+                sendJsonResponse(fd: fd, status: 403, json: #"{"message":"Invalid session or token"}"#)
                 return
             }
 
-            streamIncomingUpload(
-                conn: conn,
+            streamPosixUpload(
+                fd: fd,
                 meta: meta,
                 senderAlias: sess.senderAlias,
                 isChunked: isChunked,
@@ -1119,13 +1170,12 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             return
         }
 
-        readFullBody(conn: conn, isChunked: isChunked, contentLength: contentLength, initialBody: initialBody) { bodyData in
-            self.routeJsonEndpoint(conn: conn, method: method, path: path, query: query, remoteIp: remoteIp, bodyData: bodyData)
-        }
+        let bodyData = readPosixBody(fd: fd, isChunked: isChunked, contentLength: contentLength, initialBody: initialBody)
+        routeJsonEndpoint(fd: fd, method: method, path: path, query: query, remoteIp: remoteIp, bodyData: bodyData)
     }
 
     private func routeJsonEndpoint(
-        conn: NWConnection,
+        fd: Int32,
         method: String,
         path: String,
         query: [String: String],
@@ -1146,7 +1196,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                 announce: nil
             )
             let json = (try? JSONEncoder().encode(dto)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            sendJsonResponse(conn: conn, status: 200, json: json)
+            sendJsonResponse(fd: fd, status: 200, json: json)
 
         case ("POST", "/api/localsend/v2/register"):
             if let dev = try? JSONDecoder().decode(LocalSendDeviceDTO.self, from: bodyData),
@@ -1157,11 +1207,11 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                 }
             }
             let json = (try? JSONEncoder().encode(selfDevice)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            sendJsonResponse(conn: conn, status: 200, json: json)
+            sendJsonResponse(fd: fd, status: 200, json: json)
 
         case ("POST", "/api/localsend/v2/prepare-upload"):
             guard let req = try? JSONDecoder().decode(PrepareUploadRequest.self, from: bodyData) else {
-                sendJsonResponse(conn: conn, status: 400, json: #"{"message":"Invalid prepare payload"}"#)
+                sendJsonResponse(fd: fd, status: 400, json: #"{"message":"Invalid prepare payload"}"#)
                 return
             }
             if req.info.fingerprint != selfDevice.fingerprint, !remoteIp.isEmpty, remoteIp != "0.0.0.0" {
@@ -1184,16 +1234,20 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             incomingSessions[sessionId] = sess
             sessionsLock.unlock()
 
+            DispatchQueue.main.async {
+                self.statusText = "收到来自 \(req.info.alias) 的传输请求..."
+            }
+
             let respObj = PrepareUploadResponse(sessionId: sessionId, files: tokenMap)
             let json = (try? JSONEncoder().encode(respObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            sendJsonResponse(conn: conn, status: 200, json: json)
+            sendJsonResponse(fd: fd, status: 200, json: json)
 
         case ("POST", "/api/localsend/v2/cancel"):
             let sessionId = query["sessionId"] ?? ""
             sessionsLock.lock()
             incomingSessions.removeValue(forKey: sessionId)
             sessionsLock.unlock()
-            sendJsonResponse(conn: conn, status: 200, json: #"{"ok":true}"#)
+            sendJsonResponse(fd: fd, status: 200, json: #"{"ok":true}"#)
 
         case ("POST", "/api/applelink/v1/clipboard"):
             if let payload = try? JSONDecoder().decode(ClipboardPushPayload.self, from: bodyData),
@@ -1216,84 +1270,58 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                     }
                     self.statusText = "已收到来自 \(sender) 的剪贴板内容"
                 }
-                sendJsonResponse(conn: conn, status: 200, json: #"{"ok":true}"#)
+                sendJsonResponse(fd: fd, status: 200, json: #"{"ok":true}"#)
             } else {
-                sendJsonResponse(conn: conn, status: 400, json: #"{"message":"Empty clipboard text"}"#)
+                sendJsonResponse(fd: fd, status: 400, json: #"{"message":"Empty clipboard text"}"#)
             }
 
         default:
-            sendJsonResponse(conn: conn, status: 404, json: #"{"message":"Not found"}"#)
+            sendJsonResponse(fd: fd, status: 404, json: #"{"message":"Not found"}"#)
         }
     }
 
-    private func readFullBody(
-        conn: NWConnection,
-        isChunked: Bool,
-        contentLength: Int64,
-        initialBody: Data,
-        completion: @escaping (Data) -> Void
-    ) {
+    private func readPosixBody(fd: Int32, isChunked: Bool, contentLength: Int64, initialBody: Data) -> Data {
+        var buf = [UInt8](repeating: 0, count: 16384)
         if !isChunked {
+            guard contentLength > 0 else { return Data() }
             var acc = initialBody
-            if Int64(acc.count) >= contentLength {
-                completion(contentLength > 0 ? acc.prefix(Int(contentLength)) : Data())
-                return
+            while Int64(acc.count) < contentLength {
+                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                if n <= 0 { break }
+                acc.append(buf, count: n)
             }
-            func next() {
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                    if let data = data, !data.isEmpty { acc.append(data) }
-                    if Int64(acc.count) >= contentLength || isComplete || error != nil {
-                        completion(contentLength > 0 ? acc.prefix(Int(contentLength)) : acc)
-                    } else {
-                        next()
-                    }
-                }
-            }
-            next()
-            return
+            return acc.count > Int(contentLength) ? acc.prefix(Int(contentLength)) : acc
         }
 
-        // Chunked small JSON body
         var raw = initialBody
-        func decodeIfComplete() -> Data? {
+        let crlf = Data([13, 10])
+        while true {
             var cursor = 0
             var out = Data()
-            let crlf = Data([13, 10])
+            var complete = false
             while true {
-                guard let lineEnd = raw.range(of: crlf, in: cursor..<raw.count) else { return nil }
+                guard let lineEnd = raw.range(of: crlf, in: cursor..<raw.count) else { break }
                 let sizeStr = String(data: raw.subdata(in: cursor..<lineEnd.lowerBound), encoding: .ascii)?
                     .split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
-                guard let chunkLen = Int(sizeStr, radix: 16) else { return nil }
+                guard let chunkLen = Int(sizeStr, radix: 16) else { return Data() }
                 cursor = lineEnd.upperBound
                 if chunkLen == 0 {
-                    return out
+                    complete = true
+                    break
                 }
-                guard raw.count >= cursor + chunkLen + 2 else { return nil }
+                guard raw.count >= cursor + chunkLen + 2 else { break }
                 out.append(raw.subdata(in: cursor..<(cursor + chunkLen)))
                 cursor += chunkLen + 2
             }
+            if complete { return out }
+            let n = Darwin.recv(fd, &buf, buf.count, 0)
+            if n <= 0 { return Data() }
+            raw.append(buf, count: n)
         }
-        if let done = decodeIfComplete() {
-            completion(done)
-            return
-        }
-        func nextChunk() {
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                if let data = data, !data.isEmpty { raw.append(data) }
-                if let done = decodeIfComplete() {
-                    completion(done)
-                } else if isComplete || error != nil {
-                    completion(Data())
-                } else {
-                    nextChunk()
-                }
-            }
-        }
-        nextChunk()
     }
 
-    private func streamIncomingUpload(
-        conn: NWConnection,
+    private func streamPosixUpload(
+        fd: Int32,
         meta: LocalSendFileDTO,
         senderAlias: String,
         isChunked: Bool,
@@ -1306,7 +1334,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
         FileManager.default.createFile(atPath: destURL.path, contents: nil)
 
         guard let handle = try? FileHandle(forWritingTo: destURL) else {
-            sendJsonResponse(conn: conn, status: 500, json: #"{"message":"Cannot create file"}"#)
+            sendJsonResponse(fd: fd, status: 500, json: #"{"message":"Cannot create file"}"#)
             return
         }
 
@@ -1357,7 +1385,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                 self.persistReceivedFiles()
                 self.statusText = "已接收 \(meta.fileName)（已存至「文件」App）"
             }
-            self.sendJsonResponse(conn: conn, status: 200, json: #"{"ok":true}"#)
+            sendJsonResponse(fd: fd, status: 200, json: #"{"ok":true}"#)
         }
 
         func finishFailure(_ msg: String) {
@@ -1367,8 +1395,10 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                 self.markTransferFailed(id: taskId, error: msg)
                 self.statusText = "接收失败：\(msg)"
             }
-            self.sendJsonResponse(conn: conn, status: 500, json: #"{"message":"Save failed"}"#)
+            sendJsonResponse(fd: fd, status: 500, json: #"{"message":"Save failed"}"#)
         }
+
+        var buf = [UInt8](repeating: 0, count: 65536)
 
         if !isChunked {
             func writeSlice(_ data: Data) {
@@ -1390,30 +1420,31 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             }
 
             writeSlice(initialBody)
-            if (contentLength > 0 && receivedBytes >= contentLength) || (contentLength == 0 && initialBody.isEmpty) {
+            if contentLength > 0 && receivedBytes >= contentLength {
                 finishSuccess()
                 return
             }
 
-            func pumpNext() {
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                    if let data = data, !data.isEmpty {
-                        writeSlice(data)
-                    }
+            while true {
+                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                if n > 0 {
+                    writeSlice(Data(bytes: buf, count: n))
                     if contentLength > 0 && receivedBytes >= contentLength {
                         finishSuccess()
-                    } else if isComplete && contentLength <= 0 {
-                        finishSuccess()
-                    } else if let error = error {
-                        finishFailure(error.localizedDescription)
-                    } else if isComplete {
-                        finishFailure("连接提前断开")
-                    } else {
-                        pumpNext()
+                        return
                     }
+                } else if n == 0 {
+                    if contentLength <= 0 || receivedBytes >= contentLength {
+                        finishSuccess()
+                    } else {
+                        finishFailure("连接提前断开")
+                    }
+                    return
+                } else {
+                    finishFailure("读取超时或网络异常")
+                    return
                 }
             }
-            pumpNext()
         } else {
             var raw = initialBody
             let crlf = Data([13, 10])
@@ -1439,8 +1470,7 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                     }
                     let take = min(chunkRemaining, raw.count)
                     if take == 0 { return nil }
-                    let slice = raw.prefix(take)
-                    handle.write(slice)
+                    handle.write(raw.prefix(take))
                     raw.removeFirst(take)
                     chunkRemaining -= take
                     receivedBytes += Int64(take)
@@ -1463,25 +1493,23 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
                 return
             }
 
-            func pumpChunked() {
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                    if let data = data, !data.isEmpty { raw.append(data) }
+            while true {
+                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                if n > 0 {
+                    raw.append(buf, count: n)
                     if let done = processChunkBuffer() {
                         if done { finishSuccess() } else { finishFailure("Chunked 解析错误") }
-                    } else if let error = error {
-                        finishFailure(error.localizedDescription)
-                    } else if isComplete {
-                        finishFailure("Chunked 数据未完整结束")
-                    } else {
-                        pumpChunked()
+                        return
                     }
+                } else {
+                    finishFailure("Chunked 数据未完整结束")
+                    return
                 }
             }
-            pumpChunked()
         }
     }
 
-    private func sendJsonResponse(conn: NWConnection, status: Int, json: String) {
+    private func sendJsonResponse(fd: Int32, status: Int, json: String) {
         let body = Data(json.utf8)
         let reason: String
         switch status {
@@ -1497,15 +1525,26 @@ final class LocalSendClientV2: NSObject, ObservableObject, URLSessionDelegate, U
             "Connection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
-        conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
-            guard let self = self else {
-                conn.cancel()
-                return
+        _ = writeAll(fd: fd, data: payload)
+        Darwin.shutdown(fd, SHUT_WR)
+    }
+
+    @discardableResult
+    private func writeAll(fd: Int32, data: Data) -> Bool {
+        var sent = 0
+        let total = data.count
+        return data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return false }
+            while sent < total {
+                let n = Darwin.send(fd, base.advanced(by: sent), total - sent, 0)
+                if n <= 0 {
+                    if n < 0 && errno == EINTR { continue }
+                    return false
+                }
+                sent += n
             }
-            self.queue.asyncAfter(deadline: .now() + 0.15) {
-                conn.cancel()
-            }
-        })
+            return true
+        }
     }
 
     // MARK: - Helpers & Delegates

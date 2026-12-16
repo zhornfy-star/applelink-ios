@@ -23,6 +23,7 @@ struct MainContentView: View {
     @State private var showMigrationAlert: Bool = false
     @State private var legacyDeviceInfo: (host: String, port: String)?
     @State private var hasStartedDiscovery = false
+    @State private var activeUltraStreamConfig: HyperStreamLaunchConfig?
     @EnvironmentObject var appSettings: AppSettings
 
     init(sessions: [ScrcpySession] = []) {
@@ -97,6 +98,9 @@ struct MainContentView: View {
                         onConnectSession: { session in
                             connectToSession(session)
                         },
+                        onLaunchUltraStream: { cfg in
+                            activeUltraStreamConfig = cfg
+                        },
                         onOpenTransferTab: {
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                                 selectedTab = .transfer
@@ -136,6 +140,9 @@ struct MainContentView: View {
                 AppleLinkLiquidTabBar(selectedTab: $selectedTab)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .fullScreenCover(item: $activeUltraStreamConfig) { cfg in
+            HyperStreamCanvasView(config: cfg)
         }
         .overlay {
             if shouldShowConnectionStatusView {
