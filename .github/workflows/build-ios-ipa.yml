@@ -26,7 +26,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           brew update
-          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3
+          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd protobuf
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: porting/libs
-          key: porting-base-v2-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
+          key: porting-base-v3-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build base porting static libraries
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
@@ -57,14 +57,26 @@ jobs:
             git -C external/adb-mobile/external/protobuf fetch --tags --force
           fi
           mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
-          make -C porting adb-mobile openssl libsdl ffmpeg
+          # adb-mobile builds three platforms. Fail on configure/build errors before archiving.
+          scripts=external/adb-mobile/porting/scripts
+          sed -i '' '/^cp .*CMakeLists.zstd.txt/d; s/^cmake \.\. /cmake .. -DZSTD_BUILD_PROGRAMS=OFF /; /-DDEPLOYMENT_TARGET=/s/;$/ || exit 1;/; /^cmake --build/s/;$/ || exit 1;/' "$scripts/make-zstd.sh"
+          sed -i '' 's/^cmake -DCMAKE_OSX_SYSROOT/cmake -DANDROID_TOOLS_USE_BUNDLED_FMT=ON -DCMAKE_OSX_SYSROOT/; /-DCMAKE_BUILD_TYPE=Debug/s/;$/ || exit 1;/; /libadb_tls_connection_defaults;/s/;$/ || exit 1;/' "$scripts/make-adb.sh"
+          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
+          export CMAKE_PREFIX_PATH="$(brew --prefix)"
+          export GIT_AUTHOR_NAME=github-actions
+          export GIT_AUTHOR_EMAIL=github-actions@users.noreply.github.com
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          make -C porting adb-mobile
+          nm -arch arm64 -gU porting/libs/iphoneos/arm64/libadb-full.a | awk '$NF == "_adb_commandline_porting" && $(NF-1) == "T" {found=1} END {exit !found}'
+          make -C porting openssl libsdl ffmpeg
 
       - name: Save base porting static libraries cache
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: porting/libs
-          key: porting-base-v2-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
+          key: porting-base-v3-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build scrcpy, vncclient and tsnet static libraries
         env:
