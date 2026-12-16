@@ -27,6 +27,13 @@ jobs:
         run: |
           brew update
           brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool
+          brew unlink protobuf || true
+          if [ -f external/adb-mobile/porting/protobuf.rb ]; then
+            (cd external/adb-mobile && brew install ./porting/protobuf.rb)
+          else
+            brew install protobuf
+          fi
+          protoc --version
 
       - name: Cache prebuilt porting static libraries
         id: cache-porting-libs
