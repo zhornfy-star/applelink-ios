@@ -26,7 +26,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           brew update
-          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd protobuf
+          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd protobuf googletest
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -67,7 +67,17 @@ jobs:
           export GIT_AUTHOR_EMAIL=github-actions@users.noreply.github.com
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
           export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          make -C porting adb-mobile
+          # The host protobuf package adds Homebrew's entire include tree. Prefer
+          # the iOS libraries' own headers, including the matching protobuf ABI.
+          adb_root="$PWD/external/adb-mobile"
+          includes="-I$adb_root/android-tools/vendor/boringssl/include -I$adb_root/external/protobuf/src -I$adb_root/external/protobuf/third_party/abseil-cpp -I$(brew --prefix googletest)/include"
+          cat > "$RUNNER_TEMP/adb-includes.cmake" <<'EOF'
+          separate_arguments(headers UNIX_COMMAND "$ENV{ADB_INCLUDES}")
+          list(TRANSFORM headers REPLACE "^-I" "")
+          include_directories(BEFORE ${headers})
+          EOF
+          sed -i '' 's|^cmake -DANDROID_TOOLS_USE_BUNDLED_FMT|cmake -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/adb-includes.cmake" -DANDROID_TOOLS_USE_BUNDLED_FMT|' "$scripts/make-adb.sh"
+          ADB_INCLUDES="$includes" make -C porting adb-mobile
           nm -arch arm64 -gU porting/libs/iphoneos/arm64/libadb-full.a | awk '$NF == "_adb_commandline_porting" && $(NF-1) == "T" {found=1} END {exit !found}'
           make -C porting openssl libsdl ffmpeg
 
