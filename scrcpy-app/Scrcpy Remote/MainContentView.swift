@@ -147,6 +147,12 @@ struct MainContentView: View {
         if #available(iOS 16.0, *) {
             NavigationStack {
                 TabView(selection: $selectedTab) {
+                    HyperSynergyHubView()
+                        .tabItem {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text("互联")
+                        }
+                        .tag(0)
                     SessionsView(savedSessions: $savedSessions, onDeleteSession: { id in
                         print("Deleting session:", id)
                         SessionManager.shared.deleteSession(id: id)
@@ -165,16 +171,16 @@ struct MainContentView: View {
                             Image(systemName: "rectangle.stack")
                             Text("Sessions")
                         }
-                        .tag(0)
+                        .tag(1)
                     ActionsView()
                         .tabItem {
                             Image(systemName: "play.square.stack.fill")
                             Text("Actions")
                         }
-                        .tag(1)
+                        .tag(2)
                 }
                 .navigationTitle(
-                    selectedTab == 0 ? "Scrcpy Sessions" : "Scrcpy Actions"
+                    selectedTab == 0 ? "AppleLink 互联" : (selectedTab == 1 ? "Scrcpy Sessions" : "Scrcpy Actions")
                 )
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -189,12 +195,15 @@ struct MainContentView: View {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button(action: {
                             if selectedTab == 0 {
-                                isSessionCreatePresented.toggle()
+                                AppleLinkDiscoveryManager.shared.startDiscovery()
+                                LocalSendClientV2.shared.announce()
                             } else if selectedTab == 1 {
+                                isSessionCreatePresented.toggle()
+                            } else if selectedTab == 2 {
                                 isNewActionPresented.toggle()
                             }
                         }) {
-                            Image(systemName: "plus")
+                            Image(systemName: selectedTab == 0 ? "arrow.clockwise" : "plus")
                         }
                         .disabled(connectionManager.isConnecting)
                     }
@@ -266,7 +275,7 @@ struct MainContentView: View {
                     let scrcpySession = ScrcpySession(sessionModel: session)
                     connectToSession(scrcpySession)
                     
-                    selectedTab = 0
+                    selectedTab = 1
                 }
                 .onAppear {
                     if savedSessions.isEmpty {
@@ -353,6 +362,12 @@ struct MainContentView: View {
         } else {
             NavigationView {
                 TabView(selection: $selectedTab) {
+                    HyperSynergyHubView()
+                        .tabItem {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text("互联")
+                        }
+                        .tag(0)
                     SessionsView(savedSessions: $savedSessions, onDeleteSession: { id in
                         print("Deleting session:", id)
                         SessionManager.shared.deleteSession(id: id)
@@ -371,7 +386,7 @@ struct MainContentView: View {
                             Image(systemName: "rectangle.stack")
                             Text("Sessions")
                         }
-                        .tag(0)
+                        .tag(1)
                     ActionsView()
                         .tabItem {
                             if #available(iOS 15.0, *) {
@@ -381,10 +396,10 @@ struct MainContentView: View {
                             }
                             Text("Actions")
                         }
-                        .tag(1)
+                        .tag(2)
                 }
                 .navigationBarTitle(
-                    selectedTab == 0 ? "Scrcpy Sessions" : "Scrcpy Actions",
+                    selectedTab == 0 ? "AppleLink 互联" : (selectedTab == 1 ? "Scrcpy Sessions" : "Scrcpy Actions"),
                     displayMode: .inline
                 )
                 .navigationBarItems(leading: Button(action: {
@@ -393,12 +408,15 @@ struct MainContentView: View {
                     Image(systemName: "gear")
                 }.disabled(connectionManager.isConnecting), trailing: Button(action: {
                     if selectedTab == 0 {
-                        isSessionCreatePresented.toggle()
+                        AppleLinkDiscoveryManager.shared.startDiscovery()
+                        LocalSendClientV2.shared.announce()
                     } else if selectedTab == 1 {
+                        isSessionCreatePresented.toggle()
+                    } else if selectedTab == 2 {
                         isNewActionPresented.toggle()
                     }
                 }) {
-                    Image(systemName: "plus")
+                    Image(systemName: selectedTab == 0 ? "arrow.clockwise" : "plus")
                 }.disabled(connectionManager.isConnecting))
                 .navigationBarHidden(isNavigationBarHidden)
                 .sheet(isPresented: $isSettingsPresented) {
@@ -467,7 +485,7 @@ struct MainContentView: View {
                     let scrcpySession = ScrcpySession(sessionModel: session)
                     connectToSession(scrcpySession)
                     
-                    selectedTab = 0
+                    selectedTab = 1
                 }
                 .onAppear {
                     if savedSessions.isEmpty {

@@ -1,0 +1,81 @@
+name: Build AppleLink iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      strip_widget_extension:
+        description: "Remove LiveActivity PlugIns for free Apple ID / SideStore sideloading"
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - main
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install native build dependencies
+        run: |
+          brew update
+          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool
+
+      - name: Cache prebuilt porting static libraries
+        id: cache-porting-libs
+        uses: actions/cache@v4
+        with:
+          path: porting/libs
+          key: porting-libs-${{ runner.os }}-${{ hashFiles('porting/Makefile', 'porting/scripts/**', '.gitmodules') }}
+
+      - name: Build porting static libraries
+        if: steps.cache-porting-libs.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
+          make -C porting adb-mobile openssl vncclient libsdl ffmpeg scrcpy tsnet-forwarder
+          ls -la porting/libs/iphoneos/arm64
+
+      - name: Build unsigned Release app bundle
+        run: |
+          xcodebuild \
+            -project "scrcpy-app/Scrcpy Remote.xcodeproj" \
+            -scheme "Scrcpy Remote" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA
+        env:
+          STRIP_PLUGINS: ${{ inputs.strip_widget_extension != false }}
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Scrcpy Remote.app"
+          test -d "$APP_PATH"
+          rm -rf build/ipa-stage
+          mkdir -p build/ipa-stage/Payload
+          cp -R "$APP_PATH" "build/ipa-stage/Payload/Scrcpy Remote.app"
+          if [ "$STRIP_PLUGINS" = "true" ]; then
+            rm -rf "build/ipa-stage/Payload/Scrcpy Remote.app/PlugIns"
+          fi
+          cd build/ipa-stage
+          zip -qry ../AppleLink-iOS-unsigned.ipa Payload
+          ls -lh ../AppleLink-iOS-unsigned.ipa
+
+      - name: Upload AppleLink-iOS-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppleLink-iOS-unsigned
+          path: build/AppleLink-iOS-unsigned.ipa
+          retention-days: 30
