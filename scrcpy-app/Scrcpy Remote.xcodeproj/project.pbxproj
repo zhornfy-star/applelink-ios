@@ -815,6 +815,7 @@
 				MARKETING_VERSION = 4.6.0;
 				OTHER_LDFLAGS = (
 					"-lc++",
+					"-lz",
 					"-framework",
 					CoreBluetooth,
 					"-ObjC",
@@ -877,6 +878,7 @@
 				MARKETING_VERSION = 4.6.0;
 				OTHER_LDFLAGS = (
 					"-lc++",
+					"-lz",
 					"-framework",
 					CoreBluetooth,
 					"-ObjC",

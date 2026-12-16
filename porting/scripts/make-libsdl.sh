@@ -163,10 +163,16 @@ build_target() {
 }
 
 build_target OS64           arm64  iphoneos
-build_target SIMULATORARM64 arm64  iphonesimulator
-build_target SIMULATOR64    x86_64 iphonesimulator
+if [ "${IPHONEOS_ONLY:-0}" != "1" ]; then
+    build_target SIMULATORARM64 arm64  iphonesimulator
+    build_target SIMULATOR64    x86_64 iphonesimulator
+fi
 
 echo "SDL3 build completed!"
-ls -la "$OUTPUT"/iphoneos/arm64/libSDL3.a \
-       "$OUTPUT"/iphonesimulator/arm64/libSDL3.a \
-       "$OUTPUT"/iphonesimulator/x86_64/libSDL3.a
+if [ "${IPHONEOS_ONLY:-0}" = "1" ]; then
+    ls -la "$OUTPUT"/iphoneos/arm64/libSDL3.a
+else
+    ls -la "$OUTPUT"/iphoneos/arm64/libSDL3.a \
+           "$OUTPUT"/iphonesimulator/arm64/libSDL3.a \
+           "$OUTPUT"/iphonesimulator/x86_64/libSDL3.a
+fi

@@ -26,19 +26,18 @@ jobs:
       - name: Install native build dependencies
         run: |
           brew update
-          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd protobuf googletest
+          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd googletest
+          if brew list --formula protobuf >/dev/null 2>&1; then
+            brew uninstall --ignore-dependencies protobuf
+          fi
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fSL "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-osx-universal_binary.zip" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
           chmod +x "$RUNNER_TEMP/protoc/bin/protoc"
-          # Ensure both PATH and Homebrew's ProtobufConfig.cmake invoke protoc 28.3
-          # to match adb-mobile's bundled protobuf headers/runtime.
-          cp -f "$RUNNER_TEMP/protoc/bin/protoc" "$(brew --prefix protobuf)/bin/protoc"
           curl -fSL "https://raw.githubusercontent.com/FFmpeg/gas-preprocessor/master/gas-preprocessor.pl" -o "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
           chmod +x "$RUNNER_TEMP/protoc/bin/gas-preprocessor.pl"
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/protoc/bin/protoc" --version
-          "$(brew --prefix protobuf)/bin/protoc" --version
+          "$RUNNER_TEMP/protoc/bin/protoc" --version | grep -q "28.3"
 
       - name: Identify native build inputs
         id: native
@@ -51,37 +50,50 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: porting/libs
-          key: porting-base-v3-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
+          key: porting-base-v4-iphoneos-arm64-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build base porting static libraries
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          IPHONEOS_ONLY: "1"
         run: |
           if [ -d external/adb-mobile/external/protobuf ]; then
             git -C external/adb-mobile/external/protobuf fetch --tags --force
           fi
-          mkdir -p porting/libs/iphoneos/arm64 porting/libs/iphonesimulator/arm64 porting/libs/iphonesimulator/x86_64 porting/libs/include
-          # adb-mobile builds three platforms. Fail on configure/build errors before archiving.
+          mkdir -p porting/libs/iphoneos/arm64 porting/libs/include
+          # adb-mobile builds iOS targets. Fail on configure/build errors before archiving.
           scripts=external/adb-mobile/porting/scripts
           sed -i '' '/^cp .*CMakeLists.zstd.txt/d; s/^cmake \.\. /cmake .. -DZSTD_BUILD_PROGRAMS=OFF /; /-DDEPLOYMENT_TARGET=/s/;$/ || exit 1;/; /^cmake --build/s/;$/ || exit 1;/' "$scripts/make-zstd.sh"
-          sed -i '' 's/^cmake -DCMAKE_OSX_SYSROOT/cmake -DANDROID_TOOLS_USE_BUNDLED_FMT=ON -DCMAKE_OSX_SYSROOT/; /-DCMAKE_BUILD_TYPE=Debug/s/;$/ || exit 1;/; /libadb_tls_connection_defaults;/s/;$/ || exit 1;/' "$scripts/make-adb.sh"
+          sed -i '' '/-DBROTLI_BUNDLED_MODE=1;/s/;$/ || exit 1;/; /^cmake --build/s/;$/ || exit 1;/; /--target brotlidec-static/s/;$/ || exit 1;/' "$scripts/make-brotli.sh"
+          sed -i '' '/-DBUILD_SHARED_LIBS=OFF;/s/;$/ || exit 1;/; /^cmake --build/s/;$/ || exit 1;/' "$scripts/make-lz4.sh"
+          sed -i '' '/-DDEPLOYMENT_TARGET=\$DEPLOYMENT_TARGET;/s/;$/ || exit 1;/; /^cmake --build/s/;$/ || exit 1;/' "$scripts/make-protobuf.sh"
+          sed -i '' 's/^cmake -DCMAKE_OSX_SYSROOT/cmake -DANDROID_TOOLS_USE_BUNDLED_FMT=ON -DCMAKE_OSX_SYSROOT/; /-DCMAKE_BUILD_TYPE=Debug/s/;$/ || exit 1;/; /libadb_tls_connection_defaults;/s/libadb_tls_connection_defaults;/libadb_tls_connection_defaults ssl fmt liblog || exit 1;/' "$scripts/make-adb.sh"
           export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
           export CMAKE_PREFIX_PATH="$(brew --prefix)"
           export GIT_AUTHOR_NAME=github-actions
           export GIT_AUTHOR_EMAIL=github-actions@users.noreply.github.com
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
           export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          # The host protobuf package adds Homebrew's entire include tree. Prefer
-          # the iOS libraries' own headers, including the matching protobuf ABI.
           adb_root="$PWD/external/adb-mobile"
-          includes="-I$adb_root/android-tools/vendor/boringssl/include -I$adb_root/external/protobuf/src -I$adb_root/external/protobuf/third_party/abseil-cpp -I$(brew --prefix googletest)/include"
+          for hdr in \
+            "$adb_root/external/lz4/lib/lz4.h" \
+            "$adb_root/external/brotli/c/include/brotli/decode.h" \
+            "$adb_root/external/zstd/lib/zstd.h" \
+            "$adb_root/android-tools/vendor/boringssl/include/openssl/ssl.h" \
+            "$adb_root/external/protobuf/src/google/protobuf/message.h" \
+            "$adb_root/android-tools/vendor/fmtlib/include/fmt/format.h" \
+            "$(brew --prefix googletest)/include/gtest/gtest_prod.h"
+          do
+            test -f "$hdr" || { echo "::error::Missing required header: $hdr"; exit 1; }
+          done
+          includes="-I$adb_root/android-tools/vendor/boringssl/include -I$adb_root/external/protobuf/src -I$adb_root/external/protobuf/third_party/abseil-cpp -I$adb_root/external/lz4/lib -I$adb_root/external/brotli/c/include -I$adb_root/external/zstd/lib -I$adb_root/android-tools/vendor/fmtlib/include -I$(brew --prefix googletest)/include"
           cat > "$RUNNER_TEMP/adb-includes.cmake" <<'EOF'
           separate_arguments(headers UNIX_COMMAND "$ENV{ADB_INCLUDES}")
           list(TRANSFORM headers REPLACE "^-I" "")
           include_directories(BEFORE ${headers})
           EOF
-          sed -i '' "s|^cmake -DANDROID_TOOLS_USE_BUNDLED_FMT|cmake -DCMAKE_PROJECT_INCLUDE=\"$RUNNER_TEMP/adb-includes.cmake\" -DProtobuf_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DPROTOBUF_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DProtobuf_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DPROTOBUF_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DANDROID_TOOLS_USE_BUNDLED_FMT|" "$scripts/make-adb.sh"
+          sed -i '' "s|^cmake -DANDROID_TOOLS_USE_BUNDLED_FMT|cmake -DCMAKE_PROJECT_INCLUDE=\"$RUNNER_TEMP/adb-includes.cmake\" -DProtobuf_DIR=/nonexistent -DProtobuf_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DPROTOBUF_PROTOC_EXECUTABLE=\"$RUNNER_TEMP/protoc/bin/protoc\" -DProtobuf_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DPROTOBUF_INCLUDE_DIR=\"$adb_root/external/protobuf/src\" -DProtobuf_LIBRARY=\"$adb_root/output/iphoneos/arm64/libprotobuf.a\" -DPROTOBUF_LIBRARY=\"$adb_root/output/iphoneos/arm64/libprotobuf.a\" -DProtobuf_LIBRARY_RELEASE=\"$adb_root/output/iphoneos/arm64/libprotobuf.a\" -DProtobuf_LIBRARY_DEBUG=\"$adb_root/output/iphoneos/arm64/libprotobuf.a\" -DProtobuf_LITE_LIBRARY=\"$adb_root/output/iphoneos/arm64/libprotobuf.a\" -DANDROID_TOOLS_USE_BUNDLED_FMT|" "$scripts/make-adb.sh"
           export PATH="$RUNNER_TEMP/protoc/bin:$PATH"
           ADB_INCLUDES="$includes" make -C porting adb-mobile
           nm -arch arm64 -gU porting/libs/iphoneos/arm64/libadb-full.a | awk '$NF == "_adb_commandline_porting" && $(NF-1) == "T" {found=1} END {exit !found}'
@@ -92,13 +104,13 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: porting/libs
-          key: porting-base-v3-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
+          key: porting-base-v4-iphoneos-arm64-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
       - name: Build scrcpy, vncclient and tsnet static libraries
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          IPHONEOS_ONLY: "1"
         run: |
-          sed -i '' 's/-DWITH_GNUTLS=OFF/-DWITH_GNUTLS=OFF -DWITH_GCRYPT=OFF -DWITH_JPEG=OFF -DWITH_LZO=OFF -DWITH_PNG=OFF -DWITH_SASL=OFF -DWITH_SYSTEMD=OFF -DWITH_FFMPEG=OFF/' porting/scripts/make-vncclient.sh
           make -C porting vncclient
           if [ ! -f porting/libtsnet/go.mod ]; then
             (cd porting/libtsnet && go mod init me.wsen.scrcpy-tsnet && go mod edit -require=tailscale.com@v1.84.1 && go mod tidy)
