@@ -376,6 +376,7 @@ final class HyperStreamClient: ObservableObject {
     private var statsLock = os_unfair_lock_s()
     private var decodedFramesWindow: Int = 0
     private var bytesReceivedWindow: Int = 0
+    private var lastTelemetryTime: CFTimeInterval = 0
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -576,9 +577,13 @@ final class HyperStreamClient: ObservableObject {
             self.sendControl(AlspControlBuilder.ping(clientTimeUs: Self.nowUs()))
         }
 
+        lastTelemetryTime = CACurrentMediaTime()
         telemetryTimer?.invalidate()
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isRunning else { return }
+            let now = CACurrentMediaTime()
+            let elapsed = max(0.25, now - self.lastTelemetryTime)
+            self.lastTelemetryTime = now
             os_unfair_lock_lock(&self.statsLock)
             let frames = self.decodedFramesWindow
             let bytes = self.bytesReceivedWindow
@@ -586,8 +591,10 @@ final class HyperStreamClient: ObservableObject {
             self.bytesReceivedWindow = 0
             os_unfair_lock_unlock(&self.statsLock)
 
-            self.fps = frames
-            self.bitrateMbps = (Double(bytes) * 8.0) / 1_000_000.0
+            let cap = max(30, self.config?.fps ?? 120)
+            let measured = Int((Double(frames) / elapsed).rounded())
+            self.fps = min(cap, max(0, measured))
+            self.bitrateMbps = (Double(bytes) * 8.0) / (1_000_000.0 * elapsed)
         }
     }
 

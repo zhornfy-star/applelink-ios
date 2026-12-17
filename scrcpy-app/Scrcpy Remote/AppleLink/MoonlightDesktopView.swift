@@ -12,6 +12,7 @@ struct MoonlightDesktopView: View {
 
     @AppStorage("applelink_ml_fps") private var streamFps = 120
     @AppStorage("applelink_ml_bitrate") private var bitrateMbps = 16
+    @AppStorage("applelink_ml_res_preset") private var resolutionPreset = "native"
     @AppStorage("applelink_ml_hevc") private var enableHevc = true
     @AppStorage("applelink_ml_audio") private var enableAudio = true
 
@@ -104,6 +105,12 @@ struct MoonlightDesktopView: View {
         }
         .sheet(isPresented: $isAddHostPresented) {
             addHostSheet
+        }
+        .onAppear {
+            consumePendingQuickConnectIfNeeded()
+        }
+        .onChange(of: ml.pendingQuickConnectHostId) { _ in
+            consumePendingQuickConnectIfNeeded()
         }
         .alert("妙享桌面提示", isPresented: Binding(
             get: { alertMessage != nil },
@@ -306,6 +313,21 @@ struct MoonlightDesktopView: View {
             Divider().opacity(0.35)
 
             HStack {
+                Text("串流分辨率")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Picker("分辨率", selection: $resolutionPreset) {
+                    Text("原生").tag("native")
+                    Text("1080P").tag("1080p")
+                    Text("720P").tag("720p")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+            }
+
+            Divider().opacity(0.35)
+
+            HStack {
                 Text("视频码率")
                     .font(.subheadline.weight(.medium))
                 Spacer()
@@ -398,11 +420,36 @@ struct MoonlightDesktopView: View {
             .padding(.horizontal, 4)
     }
 
+    private func consumePendingQuickConnectIfNeeded() {
+        guard let hostId = ml.pendingQuickConnectHostId else { return }
+        ml.pendingQuickConnectHostId = nil
+        if let target = ml.savedHosts.first(where: { $0.id == hostId }) {
+            connectOrPair(target)
+        }
+    }
+
+    private func resolveStreamDimensions() -> (Int, Int) {
+        let native = UIScreen.main.nativeBounds
+        let natW = max(360.0, Double(native.width))
+        let natH = max(360.0, Double(native.height))
+        let shortEdgeTarget: Double
+        switch resolutionPreset {
+        case "1080p":
+            shortEdgeTarget = min(1080.0, natW)
+        case "720p":
+            shortEdgeTarget = min(720.0, natW)
+        default:
+            shortEdgeTarget = natW
+        }
+        let scale = shortEdgeTarget / natW
+        let w = (Int((natW * scale).rounded()) & ~1)
+        let h = (Int((natH * scale).rounded()) & ~1)
+        return (max(360, w), max(360, h))
+    }
+
     private func connectOrPair(_ host: MoonlightRemoteHost) {
         let saved = ml.upsertHost(name: host.name, rawAddress: host.address, portOverride: host.httpPort, isManual: host.isManual) ?? host
-        let native = UIScreen.main.nativeBounds
-        let targetW = Int(native.width)
-        let targetH = Int(native.height)
+        let (targetW, targetH) = resolveStreamDimensions()
 
         Task {
             if let launch = await ml.prepareLaunch(

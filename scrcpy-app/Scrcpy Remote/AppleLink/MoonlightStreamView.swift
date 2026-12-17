@@ -29,6 +29,8 @@ final class MoonlightStreamController: NSObject, ObservableObject, AppleLinkMoon
     private let frameLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
     private var frameCounter: Int = 0
+    private var lastStatsTime: CFTimeInterval = 0
+    private var targetFpsCap: Int = 120
     private var statsTimer: Timer?
 
     private var videoWidth: Int = 1080
@@ -44,20 +46,26 @@ final class MoonlightStreamController: NSObject, ObservableObject, AppleLinkMoon
         self.videoWidth = session.width
         self.videoHeight = session.height
         self.isHevc = session.enableHevc
+        self.targetFpsCap = max(30, session.fps)
         self.errorMessage = nil
         self.isConnected = false
         self.stageMessage = "正在连接 \(session.host.name)…"
 
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = true
+            self.lastStatsTime = CACurrentMediaTime()
             self.statsTimer?.invalidate()
             self.statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
+                let now = CACurrentMediaTime()
+                let elapsed = max(0.25, now - self.lastStatsTime)
+                self.lastStatsTime = now
                 self.frameLock.lock()
                 let count = self.frameCounter
                 self.frameCounter = 0
                 self.frameLock.unlock()
-                self.fps = count
+                let measured = Int((Double(count) / elapsed).rounded())
+                self.fps = min(self.targetFpsCap, max(0, measured))
                 self.rttMs = Int(self.bridge.estimatedRttMs())
             }
         }

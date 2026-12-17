@@ -102,6 +102,17 @@ struct MainContentView: View {
                         onLaunchUltraStream: { cfg in
                             activeUltraStreamConfig = cfg
                         },
+                        onOpenDesktopTab: {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                selectedTab = .desktop
+                            }
+                        },
+                        onLaunchMoonlightForDevice: { alias, host in
+                            AppleLinkMoonlightManager.shared.requestQuickConnect(name: alias, address: host)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                selectedTab = .desktop
+                            }
+                        },
                         onOpenTransferTab: {
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                                 selectedTab = .transfer

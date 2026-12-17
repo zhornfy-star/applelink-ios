@@ -9,6 +9,8 @@ struct AppleLinkConnectView: View {
 
     let onConnectSession: (ScrcpySession) -> Void
     let onLaunchUltraStream: (HyperStreamLaunchConfig) -> Void
+    let onOpenDesktopTab: () -> Void
+    let onLaunchMoonlightForDevice: (String, String) -> Void
     let onOpenTransferTab: () -> Void
     let onOpenSettingsTab: () -> Void
     let onOpenSessionsView: () -> Void
@@ -86,6 +88,10 @@ struct AppleLinkConnectView: View {
                 turnScreenOff: $turnScreenOff,
                 enableClipboardSync: $enableClipboardSync,
                 maxFPS: $maxFPS,
+                onOpenMoonlight: { androidDev in
+                    selectedUnifiedDevice = nil
+                    onLaunchMoonlightForDevice(androidDev.alias, androidDev.host)
+                },
                 onLaunchSynergy: { androidDev, pkg, portOverride in
                     selectedUnifiedDevice = nil
                     launchAndroidSynergy(androidDev, packageName: pkg, portOverride: portOverride)
@@ -149,13 +155,13 @@ struct AppleLinkConnectView: View {
             quickCapsule(
                 icon: "macwindow.on.rectangle",
                 title: "妙享桌面",
-                subtitle: primaryAndroidDevice != nil ? "免配对直连" : "等待发现",
+                subtitle: primaryAndroidDevice != nil ? "120Hz 原生屏" : "前往桌面",
                 tint: Color(red: 0.16, green: 0.48, blue: 1.0)
             ) {
                 if let androidDev = primaryAndroidDevice {
-                    launchAndroidSynergy(androidDev, packageName: nil, portOverride: nil)
+                    onLaunchMoonlightForDevice(androidDev.alias, androidDev.host)
                 } else {
-                    alertMessage = "暂未发现安卓设备，请确认两台手机在同一 Wi-Fi 下并已开启安卓端 AppleLink，或点右上角 + 输入安卓 IP。"
+                    onOpenDesktopTab()
                 }
             }
 
@@ -253,7 +259,7 @@ struct AppleLinkConnectView: View {
 
                 if let androidDev = dev.androidDevice {
                     Button("进入桌面") {
-                        launchAndroidSynergy(androidDev, packageName: nil, portOverride: nil)
+                        onLaunchMoonlightForDevice(androidDev.alias, androidDev.host)
                     }
                     .font(.system(size: 12.5, weight: .semibold))
                     .padding(.horizontal, 12)
@@ -319,25 +325,30 @@ struct AppleLinkConnectView: View {
         let mode = AppleLinkDiscoveryManager.SynergyLatencyMode(rawValue: latencyModeRaw) ?? .ultraLow
         if useUltraStream && portOverride == nil {
             let clampedFps = max(30, min(120, maxFPS))
-            let width: Int
-            let height: Int
+            let native = UIScreen.main.nativeBounds
+            let natW = max(360.0, Double(native.width))
+            let natH = max(360.0, Double(native.height))
+            let targetShort: Double
             let dpi: Int
             let bitrate: Int
             let codec: String
             switch mode {
             case .ultraLow:
-                width = 864; height = 1920; dpi = 360
+                targetShort = min(900.0, natW); dpi = 360
                 bitrate = clampedFps >= 120 ? 8_000_000 : (clampedFps >= 90 ? 6_000_000 : 5_000_000)
                 codec = "h264"
             case .balanced:
-                width = 1080; height = 2400; dpi = 420
+                targetShort = min(1080.0, natW); dpi = 420
                 bitrate = clampedFps >= 120 ? 12_000_000 : (clampedFps >= 90 ? 10_000_000 : 8_000_000)
                 codec = "h264"
             case .hevc:
-                width = 1080; height = 2400; dpi = 420
-                bitrate = clampedFps >= 120 ? 14_000_000 : (clampedFps >= 90 ? 10_000_000 : 8_000_000)
+                targetShort = natW; dpi = 480
+                bitrate = clampedFps >= 120 ? 16_000_000 : (clampedFps >= 90 ? 12_000_000 : 8_000_000)
                 codec = "hevc"
             }
+            let scale = targetShort / natW
+            let width = max(360, Int((natW * scale).rounded()) & ~1)
+            let height = max(360, Int((natH * scale).rounded()) & ~1)
             let apiPort = device.localSendPort > 0 ? device.localSendPort : 53317
             let cfg = HyperStreamLaunchConfig(
                 host: device.host,
@@ -963,6 +974,7 @@ struct AppleLinkDeviceDetailSheet: View {
     @Binding var turnScreenOff: Bool
     @Binding var enableClipboardSync: Bool
     @Binding var maxFPS: Int
+    let onOpenMoonlight: (DiscoveredAndroidDevice) -> Void
     let onLaunchSynergy: (DiscoveredAndroidDevice, String?, Int?) -> Void
     let onSwitchToTransfer: () -> Void
 
@@ -985,14 +997,26 @@ struct AppleLinkDeviceDetailSheet: View {
                 }
 
                 if let androidDev = device.androidDevice {
-                    Section(header: Text("妙享桌面（免配对直连）")) {
+                    Section(header: Text("妙享桌面（Moonlight 120Hz 原生屏 · 推荐）")) {
+                        Button {
+                            onOpenMoonlight(androidDev)
+                        } label: {
+                            HStack {
+                                Image(systemName: "sparkles.tv")
+                                Text("进入妙享桌面（完整应用抽屉 · 无黑边）")
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                    }
+
+                    Section(header: Text("旧版兼容投屏（HyperStream / Scrcpy 备用）")) {
                         Picker("投屏帧率", selection: $maxFPS) {
                             Text("60 Hz").tag(60)
                             Text("90 Hz").tag(90)
                             Text("120 Hz").tag(120)
                         }
                         .pickerStyle(.segmented)
-                        Toggle("独立虚拟屏 (1080×2400)", isOn: $useVirtualDisplay)
+                        Toggle("独立虚拟屏（跟随后端/原生比例）", isOn: $useVirtualDisplay)
                         Toggle("安卓熄屏运行", isOn: $turnScreenOff)
                         Toggle("剪贴板同步", isOn: $enableClipboardSync)
                         HStack {
@@ -1009,8 +1033,8 @@ struct AppleLinkDeviceDetailSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: "macwindow.on.rectangle")
-                                Text("进入妙享桌面")
-                                    .fontWeight(.semibold)
+                                Text("启动旧版极速投屏（免配对备用）")
+                                    .fontWeight(.medium)
                             }
                         }
                     }
@@ -1389,6 +1413,8 @@ struct HyperSynergyHubView: View {
                 )
             },
             onLaunchUltraStream: { _ in },
+            onOpenDesktopTab: {},
+            onLaunchMoonlightForDevice: { _, _ in },
             onOpenTransferTab: {},
             onOpenSettingsTab: {},
             onOpenSessionsView: {},

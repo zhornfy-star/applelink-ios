@@ -377,6 +377,7 @@ final class AppleLinkMoonlightManager: ObservableObject {
     @Published var activePairingPin: String?
     @Published var activePairingHostName: String?
     @Published var lastError: String?
+    @Published var pendingQuickConnectHostId: String?
 
     private init() {
         loadSavedHosts()
@@ -435,6 +436,13 @@ final class AppleLinkMoonlightManager: ObservableObject {
     func removeHost(_ host: MoonlightRemoteHost) {
         savedHosts.removeAll { $0.id == host.id }
         persistHosts()
+    }
+
+    @MainActor
+    func requestQuickConnect(name: String, address: String, port: Int = 47989) {
+        if let saved = upsertHost(name: name, rawAddress: address, portOverride: port, isManual: false) {
+            pendingQuickConnectHostId = saved.id
+        }
     }
 
     func markHostInfo(_ host: MoonlightRemoteHost, info: MoonlightServerInfo) {
