@@ -18,3 +18,6 @@
 
 // Import Tailscale library
 #import "libtsnet-forwarder.h"
+
+// Import AppleLink native Moonlight/Sunshine bridge
+#import "AppleLinkMoonlightBridge.h"

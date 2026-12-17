@@ -106,12 +106,12 @@ jobs:
           path: porting/libs
           key: porting-base-v4-iphoneos-arm64-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
 
-      - name: Build scrcpy, vncclient and tsnet static libraries
+      - name: Build scrcpy, vncclient, moonlight and tsnet static libraries
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
           IPHONEOS_ONLY: "1"
         run: |
-          make -C porting vncclient
+          make -C porting vncclient moonlight
           if [ ! -f porting/libtsnet/go.mod ]; then
             (cd porting/libtsnet && go mod init me.wsen.scrcpy-tsnet && go mod edit -require=tailscale.com@v1.84.1 && go mod tidy)
           fi

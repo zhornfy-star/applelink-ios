@@ -24,6 +24,7 @@ struct MainContentView: View {
     @State private var legacyDeviceInfo: (host: String, port: String)?
     @State private var hasStartedDiscovery = false
     @State private var activeUltraStreamConfig: HyperStreamLaunchConfig?
+    @State private var activeMoonlightSession: MoonlightLaunchSession?
     @EnvironmentObject var appSettings: AppSettings
 
     init(sessions: [ScrcpySession] = []) {
@@ -118,6 +119,12 @@ struct MainContentView: View {
                             isActionsSheetPresented = true
                         }
                     )
+                case .desktop:
+                    MoonlightDesktopView(
+                        onLaunchStream: { session in
+                            activeMoonlightSession = session
+                        }
+                    )
                 case .transfer:
                     AppleLinkTransferView()
                 case .settings:
@@ -143,6 +150,9 @@ struct MainContentView: View {
         }
         .fullScreenCover(item: $activeUltraStreamConfig) { cfg in
             HyperStreamCanvasView(config: cfg)
+        }
+        .fullScreenCover(item: $activeMoonlightSession) { mlSession in
+            MoonlightStreamView(session: mlSession)
         }
         .overlay {
             if shouldShowConnectionStatusView {

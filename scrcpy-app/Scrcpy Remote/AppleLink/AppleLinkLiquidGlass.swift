@@ -3,14 +3,16 @@ import UIKit
 
 enum AppleLinkTab: Int, CaseIterable, Identifiable {
     case connect = 0
-    case transfer = 1
-    case settings = 2
+    case desktop = 1
+    case transfer = 2
+    case settings = 3
 
     var id: Int { rawValue }
 
     var title: String {
         switch self {
         case .connect: return "互联"
+        case .desktop: return "桌面"
         case .transfer: return "互传"
         case .settings: return "设置"
         }
@@ -19,6 +21,7 @@ enum AppleLinkTab: Int, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .connect: return "dot.radiowaves.left.and.right"
+        case .desktop: return "display"
         case .transfer: return "paperplane.fill"
         case .settings: return "gearshape.fill"
         }
@@ -27,6 +30,7 @@ enum AppleLinkTab: Int, CaseIterable, Identifiable {
     var accentColor: Color {
         switch self {
         case .connect: return Color(red: 0.16, green: 0.48, blue: 1.0)
+        case .desktop: return Color(red: 0.36, green: 0.38, blue: 0.98)
         case .transfer: return Color(red: 0.12, green: 0.74, blue: 0.52)
         case .settings: return Color(red: 0.42, green: 0.50, blue: 0.96)
         }

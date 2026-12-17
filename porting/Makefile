@@ -42,6 +42,11 @@ vncclient: mkdir-output
 		target=$$target output_dir=./libs bash scripts/make-vncclient.sh || exit $$?; \
 	done
 
+moonlight: mkdir-output
+	for target in $(IOS_CMAKE_TARGETS); do \
+		target=$$target output_dir=./libs bash scripts/make-moonlight.sh || exit $$?; \
+	done
+
 openssl:
 ifeq ($(IPHONEOS_ONLY),1)
 	mkdir -p ./libs/iphoneos/arm64 ./libs/include
