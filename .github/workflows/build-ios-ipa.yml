@@ -14,7 +14,7 @@ on:
 
 jobs:
   build-unsigned-ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
 
     steps:
@@ -22,14 +22,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
-
-      - name: Select Xcode 16+
-        run: |
-          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$XCODE_APP" ]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
-          xcodebuild -version
 
       - name: Install native build dependencies
         run: |
