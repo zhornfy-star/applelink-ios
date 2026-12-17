@@ -166,7 +166,7 @@ struct MoonlightDesktopView: View {
             }
             Text(pin)
                 .font(.system(size: 38, weight: .bold, design: .monospaced))
-                .tracking(8)
+                .kerning(8)
                 .foregroundColor(Color(red: 0.16, green: 0.48, blue: 1.0))
                 .padding(.vertical, 6)
             Text("请在安卓端 AppleLink「设置 → 配对 Moonlight 客户端」中输入上方 4 位 PIN 码。")

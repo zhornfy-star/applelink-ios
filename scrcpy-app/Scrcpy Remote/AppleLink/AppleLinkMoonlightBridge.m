@@ -65,7 +65,7 @@ static int alDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
 
     if (au.length > 0) {
         BOOL isKey = (decodeUnit->frameType == FRAME_TYPE_IDR);
-        [bridge.delegate moonlightDidReceiveAccessUnit:au isKeyFrame:isKey ptsMs:(int64_t)decodeUnit->presentationTimeMs];
+        [bridge.delegate moonlightDidReceiveAccessUnit:au isKeyFrame:isKey ptsMs:(int64_t)(decodeUnit->presentationTimeUs / 1000ULL)];
     }
     return DR_OK;
 }
@@ -237,10 +237,6 @@ static void alClConnectionTerminated(int errorCode) {
     }
 }
 
-static void alClLogMessage(const char *format, ...) {
-    (void)format;
-}
-
 static void alClRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor) {
     (void)controllerNumber; (void)lowFreqMotor; (void)highFreqMotor;
 }
@@ -348,7 +344,6 @@ static void alClSetHdrMode(bool enabled) {
         clCallbacks.stageFailed = alClStageFailed;
         clCallbacks.connectionStarted = alClConnectionStarted;
         clCallbacks.connectionTerminated = alClConnectionTerminated;
-        clCallbacks.logMessage = alClLogMessage;
         clCallbacks.rumble = alClRumble;
         clCallbacks.connectionStatusUpdate = alClConnectionStatusUpdate;
         clCallbacks.setHdrMode = alClSetHdrMode;
