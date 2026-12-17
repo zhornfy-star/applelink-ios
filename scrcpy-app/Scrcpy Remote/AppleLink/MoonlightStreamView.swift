@@ -160,7 +160,7 @@ final class MoonlightStreamController: NSObject, ObservableObject, AppleLinkMoon
         }
     }
 
-    func moonlightDidTerminateWithErrorCode(_ errorCode: Int32, message: String) {
+    func moonlightDidTerminate(withErrorCode errorCode: Int32, message: String) {
         DispatchQueue.main.async {
             self.isConnected = false
             if errorCode != 0 {

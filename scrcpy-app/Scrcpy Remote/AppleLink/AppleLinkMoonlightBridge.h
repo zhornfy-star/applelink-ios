@@ -3,11 +3,15 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @protocol AppleLinkMoonlightBridgeDelegate <NSObject>
-- (void)moonlightDidSetupVideoWithFormat:(int)videoFormat width:(int)width height:(int)height fps:(int)fps;
-- (void)moonlightDidReceiveAccessUnit:(NSData *)annexBData isKeyFrame:(BOOL)isKeyFrame ptsMs:(int64_t)ptsMs;
-- (void)moonlightDidChangeStage:(NSString *)stageName;
+- (void)moonlightDidSetupVideoWithFormat:(int)videoFormat width:(int)width height:(int)height fps:(int)fps
+    NS_SWIFT_NAME(moonlightDidSetupVideo(withFormat:width:height:fps:));
+- (void)moonlightDidReceiveAccessUnit:(NSData *)annexBData isKeyFrame:(BOOL)isKeyFrame ptsMs:(int64_t)ptsMs
+    NS_SWIFT_NAME(moonlightDidReceiveAccessUnit(_:isKeyFrame:ptsMs:));
+- (void)moonlightDidChangeStage:(NSString *)stageName
+    NS_SWIFT_NAME(moonlightDidChangeStage(_:));
 - (void)moonlightDidStartConnection;
-- (void)moonlightDidTerminateWithErrorCode:(int)errorCode message:(NSString *)message;
+- (void)moonlightDidTerminateWithErrorCode:(int)errorCode message:(NSString *)message
+    NS_SWIFT_NAME(moonlightDidTerminate(withErrorCode:message:));
 @end
 
 @interface AppleLinkMoonlightBridge : NSObject
