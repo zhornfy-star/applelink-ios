@@ -135,20 +135,34 @@ jobs:
           IPHONEOS_ONLY: "1"
         run: |
           mkdir -p porting/libs/lib/pkgconfig
-          for lib in libavformat libavcodec libavutil libswresample; do
-            if [ ! -f "porting/libs/lib/pkgconfig/$lib.pc" ]; then
-              lname="${lib#lib}"
-              printf '%s\n' \
-                "prefix=$PWD/porting/libs" \
-                'includedir=${prefix}/include' \
-                'libdir=${prefix}/iphoneos/arm64' \
-                "Name: $lib" \
-                "Description: FFmpeg $lib" \
-                "Version: 8.1.1" \
-                "Libs: -L\${libdir} -l$lname" \
-                'Cflags: -I${includedir}' \
-                > "porting/libs/lib/pkgconfig/$lib.pc"
+          for spec in \
+            "libavformat:avformat:62.3.100" \
+            "libavcodec:avcodec:62.11.100" \
+            "libavutil:avutil:60.8.100" \
+            "libswresample:swresample:6.1.100"
+          do
+            IFS=: read -r lib lname fallback_ver <<< "$spec"
+            hdr_dir="porting/libs/include/$lib"
+            ver="$fallback_ver"
+            if [ -f "$hdr_dir/version_major.h" ] && [ -f "$hdr_dir/version.h" ]; then
+              upper=$(echo "$lib" | tr '[:lower:]' '[:upper:]')
+              maj=$(awk -v sym="${upper}_VERSION_MAJOR" '$1 == "#define" && $2 == sym {print $3; exit}' "$hdr_dir/version_major.h")
+              min=$(awk -v sym="${upper}_VERSION_MINOR" '$1 == "#define" && $2 == sym {print $3; exit}' "$hdr_dir/version.h")
+              mic=$(awk -v sym="${upper}_VERSION_MICRO" '$1 == "#define" && $2 == sym {print $3; exit}' "$hdr_dir/version.h")
+              if [ -n "$maj" ] && [ -n "$min" ] && [ -n "$mic" ]; then
+                ver="${maj}.${min}.${mic}"
+              fi
             fi
+            printf '%s\n' \
+              "prefix=$PWD/porting/libs" \
+              'includedir=${prefix}/include' \
+              'libdir=${prefix}/iphoneos/arm64' \
+              "Name: $lib" \
+              "Description: FFmpeg $lib" \
+              "Version: $ver" \
+              "Libs: -L\${libdir} -l$lname" \
+              'Cflags: -I${includedir}' \
+              > "porting/libs/lib/pkgconfig/$lib.pc"
           done
           make -C porting vncclient moonlight
           if [ ! -f porting/libtsnet/go.mod ]; then
