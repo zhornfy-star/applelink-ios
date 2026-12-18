@@ -132,16 +132,16 @@ jobs:
           for lib in libavformat libavcodec libavutil libswresample; do
             if [ ! -f "porting/libs/lib/pkgconfig/$lib.pc" ]; then
               lname="${lib#lib}"
-              cat > "porting/libs/lib/pkgconfig/$lib.pc" <<EOF
-prefix=$PWD/porting/libs
-includedir=\${prefix}/include
-libdir=\${prefix}/iphoneos/arm64
-Name: $lib
-Description: FFmpeg $lib
-Version: 8.1.1
-Libs: -L\${libdir} -l$lname
-Cflags: -I\${includedir}
-EOF
+              printf '%s\n' \
+                "prefix=$PWD/porting/libs" \
+                'includedir=${prefix}/include' \
+                'libdir=${prefix}/iphoneos/arm64' \
+                "Name: $lib" \
+                "Description: FFmpeg $lib" \
+                "Version: 8.1.1" \
+                "Libs: -L\${libdir} -l$lname" \
+                'Cflags: -I${includedir}' \
+                > "porting/libs/lib/pkgconfig/$lib.pc"
             fi
           done
           make -C porting vncclient moonlight
