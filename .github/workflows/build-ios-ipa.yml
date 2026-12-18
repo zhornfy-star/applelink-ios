@@ -14,7 +14,7 @@ on:
 
 jobs:
   build-unsigned-ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
 
     steps:
@@ -23,10 +23,27 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Restore base porting static libraries cache
+        id: cache-base-libs
+        uses: actions/cache/restore@v4
+        with:
+          path: porting/libs
+          key: porting-base-v4-iphoneos-arm64-${{ runner.arch }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
+          restore-keys: |
+            porting-base-v4-iphoneos-arm64-
+
       - name: Install native build dependencies
         run: |
-          brew update
-          brew install cmake meson ninja pkg-config go nasm yasm autoconf automake libtool ffmpeg sdl2 sdl3 brotli lz4 pcre2 libusb zstd googletest
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          for pkg in cmake meson ninja pkg-config go libtool; do
+            if ! command -v "$pkg" >/dev/null 2>&1 && ! brew list --formula "$pkg" >/dev/null 2>&1; then
+              brew install "$pkg"
+            fi
+          done
+          if [ ! -s porting/libs/iphoneos/arm64/libadb-full.a ]; then
+            brew install nasm yasm autoconf automake googletest
+          fi
           if brew list --formula protobuf >/dev/null 2>&1; then
             brew uninstall --ignore-dependencies protobuf
           fi
@@ -45,19 +62,19 @@ jobs:
           key=$( { xcodebuild -version; git ls-tree HEAD external/adb-mobile external/OpenSSL-for-iPhone ios-cmake; } | shasum -a 256 | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      - name: Restore base porting static libraries cache
-        id: cache-base-libs
-        uses: actions/cache/restore@v4
-        with:
-          path: porting/libs
-          key: porting-base-v4-iphoneos-arm64-${{ runner.arch }}-${{ steps.native.outputs.key }}-${{ hashFiles('porting/Makefile', 'porting/scripts/make-ffmpeg.sh', 'porting/scripts/make-libsdl.sh', '.gitmodules') }}
-
       - name: Build base porting static libraries
         if: steps.cache-base-libs.outputs.cache-hit != 'true'
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
           IPHONEOS_ONLY: "1"
         run: |
+          if [ -s porting/libs/iphoneos/arm64/libadb-full.a ] && \
+             [ -s porting/libs/iphoneos/arm64/libSDL3.a ] && \
+             [ -s porting/libs/iphoneos/arm64/libavcodec.a ] && \
+             [ -s porting/libs/iphoneos/arm64/libssl.a ]; then
+            echo "Restored complete iphoneos/arm64 base libraries from fallback cache; skipping rebuild."
+            exit 0
+          fi
           if [ -d external/adb-mobile/external/protobuf ]; then
             git -C external/adb-mobile/external/protobuf fetch --tags --force
           fi
@@ -111,6 +128,22 @@ jobs:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
           IPHONEOS_ONLY: "1"
         run: |
+          mkdir -p porting/libs/lib/pkgconfig
+          for lib in libavformat libavcodec libavutil libswresample; do
+            if [ ! -f "porting/libs/lib/pkgconfig/$lib.pc" ]; then
+              lname="${lib#lib}"
+              cat > "porting/libs/lib/pkgconfig/$lib.pc" <<EOF
+prefix=$PWD/porting/libs
+includedir=\${prefix}/include
+libdir=\${prefix}/iphoneos/arm64
+Name: $lib
+Description: FFmpeg $lib
+Version: 8.1.1
+Libs: -L\${libdir} -l$lname
+Cflags: -I\${includedir}
+EOF
+            fi
+          done
           make -C porting vncclient moonlight
           if [ ! -f porting/libtsnet/go.mod ]; then
             (cd porting/libtsnet && go mod init me.wsen.scrcpy-tsnet && go mod edit -require=tailscale.com@v1.84.1 && go mod tidy)
