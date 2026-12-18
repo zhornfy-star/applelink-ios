@@ -36,11 +36,17 @@ jobs:
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
-          for pkg in cmake meson ninja pkg-config go libtool; do
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          echo "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1" >> "$GITHUB_ENV"
+          for pkg in cmake ninja pkg-config go libtool; do
             if ! command -v "$pkg" >/dev/null 2>&1 && ! brew list --formula "$pkg" >/dev/null 2>&1; then
               brew install "$pkg"
             fi
           done
+          if ! command -v meson >/dev/null 2>&1; then
+            python3 -m pip install --user --break-system-packages meson || python3 -m pip install --user meson
+            echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          fi
           if [ ! -s porting/libs/iphoneos/arm64/libadb-full.a ]; then
             brew install nasm yasm autoconf automake googletest
           fi
